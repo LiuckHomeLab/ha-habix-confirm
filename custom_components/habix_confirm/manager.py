@@ -261,7 +261,14 @@ class HabixConfirmManager:
                 challenge["action_id"])
             return
         domain, _, name = service.partition(".")
-        deep_link = f"habixconfirm://challenge/{challenge['challenge_id']}"
+        # Companion Android non accetta scheme custom grezzi in
+        # clickAction (li tratta come percorso frontend): serve
+        # l'URI intent, che viene parsata e lanciata come ACTION_VIEW
+        # verso Habix Confirm.
+        deep_link = (
+            f"intent://challenge/{challenge['challenge_id']}"
+            "#Intent;scheme=habixconfirm;"
+            "package=it.habix.confirm;end")
         try:
             await self.hass.services.async_call(
                 domain, name,
@@ -339,6 +346,7 @@ class HabixConfirmManager:
         ):
             return None
         del self.challenges[challenge_id]
+        self._schedule_clear_notification(challenge)
         return challenge
 
     def reject(self, device_id: str, challenge_id: str) -> dict[str, Any] | None:
@@ -347,4 +355,27 @@ class HabixConfirmManager:
         if not challenge or challenge["device_id"] != device_id:
             return None
         del self.challenges[challenge_id]
+        self._schedule_clear_notification(challenge)
         return challenge
+
+    def _schedule_clear_notification(self, challenge: dict[str, Any]) -> None:
+        # Sfida chiusa: via la notifica Companion dal telefono.
+        if self.hass is not None:
+            self.hass.async_create_task(
+                self._async_clear_notification(challenge))
+
+    async def _async_clear_notification(
+            self, challenge: dict[str, Any]) -> None:
+        service = self._resolve_notify_service(challenge["user_id"])
+        if not service:
+            return
+        try:
+            await self.hass.services.async_call(
+                "notify", service,
+                {"message": "clear_notification",
+                 "data": {
+                     "tag": f"habix-confirm-{challenge['challenge_id']}"}},
+                blocking=True)
+        except Exception:  # noqa: BLE001 - solo pulizia notifica
+            _LOGGER.debug("Habix Confirm: clear notifica fallito",
+                          exc_info=True)

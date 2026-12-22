@@ -73,6 +73,9 @@ public class MainActivity extends Activity {
     private boolean promptShowing;
     private boolean fetchInFlight;
     private String wantedChallengeId;
+    /** Aperta da deep link (HA/notifica): a sfida chiusa si
+     *  chiude da sola e si torna all'app chiamante. */
+    private boolean returnToCaller;
     private String autoPromptedChallengeId;
 
     /** Mentre l'app è in primo piano ricontrolla le richieste da sola:
@@ -277,6 +280,7 @@ public class MainActivity extends Activity {
             // accendi/mostra la schermata anche da telefono bloccato;
             // la firma resta protetta dall'impronta.
             wantedChallengeId = data.getLastPathSegment();
+            returnToCaller = true;
             setShowWhenLocked(true);
             setTurnScreenOn(true);
             toast("Richiesta ricevuta: controllo…");
@@ -532,8 +536,15 @@ public class MainActivity extends Activity {
                 } else {
                     showChallenge(null);
                     autoPromptedChallengeId = null;
+                    boolean wantedGone = returnToCaller
+                            && wantedChallengeId != null;
                     wantedChallengeId = null;
-                    if (!quiet) {
+                    if (wantedGone) {
+                        // Aperta per una sfida già chiusa/scaduta:
+                        // torna subito all'app chiamante.
+                        closeAndReturn(
+                                "Richiesta non più attiva.");
+                    } else if (!quiet) {
                         toast("Nessuna richiesta in attesa.");
                     }
                 }
@@ -559,6 +570,17 @@ public class MainActivity extends Activity {
         return payload.getBytes(StandardCharsets.UTF_8);
     }
 
+    /** Sfida chiusa da deep link: breve conferma visiva, poi
+     *  chiusura e ritorno a Home Assistant. */
+    private void closeAndReturn(String message) {
+        toast(message);
+        main.postDelayed(() -> {
+            if (!isFinishing()) {
+                finish();
+            }
+        }, 600);
+    }
+
     private void confirmCurrent() {
         JSONObject ch = currentChallenge;
         if (ch == null) {
@@ -577,8 +599,13 @@ public class MainActivity extends Activity {
                                 http("POST", "/api/habix_confirm/respond",
                                         body, true);
                                 showChallenge(null);
-                                toast("Confermato con impronta ✓");
-                                fetchPending(true, true);
+                                if (returnToCaller) {
+                                    closeAndReturn(
+                                            "Confermato con impronta ✓");
+                                } else {
+                                    toast("Confermato con impronta ✓");
+                                    fetchPending(true, true);
+                                }
                             } catch (Exception e) {
                                 toast("Invio conferma fallito: "
                                         + e.getMessage());
@@ -604,8 +631,12 @@ public class MainActivity extends Activity {
                         .put("challenge_id", ch.optString("challenge_id"));
                 http("POST", "/api/habix_confirm/reject", body, true);
                 showChallenge(null);
-                toast("Richiesta rifiutata.");
-                fetchPending(true, true);
+                if (returnToCaller) {
+                    closeAndReturn("Richiesta rifiutata.");
+                } else {
+                    toast("Richiesta rifiutata.");
+                    fetchPending(true, true);
+                }
             } catch (Exception e) {
                 toast("Rifiuto fallito: " + e.getMessage());
             }

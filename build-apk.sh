@@ -35,6 +35,6 @@ if [ ! -f "$PWD/habix-confirm-prototype.keystore" ]; then
 fi
 "$BT/apksigner" sign --ks "$PWD/habix-confirm-prototype.keystore" \
   --ks-pass pass:habix-prototype --key-pass pass:habix-prototype \
-  --out "$PWD/habix-confirm-0.1.2.apk" "$OUT/aligned.apk"
-"$BT/apksigner" verify --print-certs "$PWD/habix-confirm-0.1.2.apk" | head -3
-ls -lh "$PWD/habix-confirm-0.1.2.apk"
+  --out "$PWD/habix-confirm-0.1.3.apk" "$OUT/aligned.apk"
+"$BT/apksigner" verify --print-certs "$PWD/habix-confirm-0.1.3.apk" | head -3
+ls -lh "$PWD/habix-confirm-0.1.3.apk"
