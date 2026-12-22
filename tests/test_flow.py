@@ -109,6 +109,54 @@ async def main() -> None:
     # Rifiuto utente
     assert manager.reject(paired["device_id"], challenge2["challenge_id"])
 
+    # Pannello utente: solo i propri telefoni, ultima conferma registrata
+    own = manager.devices_for_user("user-luca")
+    assert len(own) == 1 and own[0]["device_name"] == "Telefono test"
+    assert own[0]["last_confirmed_at"] and \
+        own[0]["last_action"] == "Disarma allarme"
+    assert manager.devices_for_user("user-anna") == []
+    assert "public_key" not in own[0] and "token_hash" not in own[0]
+    # Esito sfida per la prova impronta del pannello
+    assert manager.challenge_state(
+        "user-luca", challenge["challenge_id"]) == "approved"
+    assert manager.challenge_state(
+        "user-luca", challenge2["challenge_id"]) == "denied"
+    assert manager.challenge_state(
+        "user-anna", challenge["challenge_id"]) is None
+    # Rinomina/revoca: solo i propri, mai quelli di altri
+    assert not await manager.async_rename_own(
+        "user-anna", paired["device_id"], "Telefono Anna")
+    assert await manager.async_rename_own(
+        "user-luca", paired["device_id"], "Telefono Mario")
+    assert manager.devices_for_user("user-luca")[0]["device_name"] == \
+        "Telefono Mario"
+    assert not await manager.async_revoke_own(
+        "user-anna", paired["device_id"])
+
+    # Codice rigenerato: il vecchio smette di valere (self-service)
+    old_code = manager.create_pairing_code("user-anna")
+    new_code = manager.create_pairing_code("user-anna")
+    assert await manager.async_pair(old_code, "Telefono Anna",
+                                    public_b64) is None
+    paired_anna = await manager.async_pair(new_code, "Telefono Anna",
+                                           public_b64)
+    assert paired_anna
+    # Più telefoni dello stesso utente: sfida al più recente
+    code2 = manager.create_pairing_code("user-luca")
+    paired2 = await manager.async_pair(code2, "Telefono nuovo",
+                                       public_b64)
+    assert paired2
+    challenge3 = manager.create_challenge(
+        action_id="habix_confirm.test", title="Prova impronta",
+        description="", data={}, user_id="user-luca")
+    assert challenge3["device_id"] == paired2["device_id"]
+    assert manager.challenge_state(
+        "user-luca", challenge3["challenge_id"]) == "pending"
+    assert await manager.async_revoke_own(
+        "user-luca", paired2["device_id"])
+    assert await manager.async_revoke_own(
+        "user-anna", paired_anna["device_id"])
+
     # Revoca
     assert await manager.async_revoke(paired["device_id"])
     assert manager.device_for_token(paired["device_token"]) is None
@@ -145,7 +193,9 @@ async def main() -> None:
         "user-ignoto", people, entity_device, devices, services) is None
 
     print("PASS: abbinamento, firma, replay, chiave sbagliata, rifiuto, "
-          "revoca, notifica Companion per utente")
+          "revoca, notifica Companion per utente, pannello self-service "
+          "(propri telefoni, rinomina/revoca isolate, codice rigenerato, "
+          "esiti prova, più telefoni)")
 
 
 asyncio.run(main())

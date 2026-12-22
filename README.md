@@ -10,12 +10,19 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
 
 ![Icona Habix Confirm](custom_components/habix_confirm/brand/icon.png)
 
+![Pannello utente Habix Confirm](docs/pannello.png)
+
 ## Componenti
 
 - `custom_components/habix_confirm/` — integrazione Home Assistant:
   abbinamento dispositivi con codice monouso, sfide monouso (90 s),
   verifica firma ECDSA P-256, eventi `habix_confirm_confirmed` /
-  `habix_confirm_denied`, revoca dispositivo.
+  `habix_confirm_denied`, revoca dispositivo. Pannello utente
+  **Habix Confirm** in barra laterale, sempre visibile a tutti (non
+  solo admin): ognuno scarica l'app (con QR da computer), genera da
+  solo il codice di abbinamento per il proprio utente e gestisce
+  solo i propri telefoni — prova impronta, rinomina, revoca
+  immediata. Permessi lato server: nessun dato di altri utenti.
 - `app/` — app Android `it.habix.confirm` (Java, solo framework,
   minSdk 28, targetSdk 34): abbinamento, richieste pendenti,
   BiometricPrompt con CryptoObject, chiave privata nell'Android
@@ -37,12 +44,21 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
 ## Uso
 
 1. Installa l'integrazione (Marketplace/HACS o copia manuale) e
-   aggiungila in **Impostazioni → Dispositivi e servizi**.
-2. Installa l'APK sul telefono.
-3. Da amministratore chiama `habix_confirm.create_pairing_code`:
-   codice monouso, 10 minuti, legato al tuo utente HA.
+   aggiungila in **Impostazioni → Dispositivi e servizi**
+   (passaggio da amministratore, una volta sola).
+2. Ogni utente apre il pannello **Habix Confirm** in barra laterale
+   e scarica l'app Android da lì (da computer: QR da inquadrare).
+   Android chiederà conferma perché non viene dal Play Store:
+   **Installa comunque**.
+3. Nello stesso pannello tocca **Abbina telefono**: codice monouso
+   (10 minuti) generato da solo, legato al proprio utente HA, senza
+   chiedere all'amministratore. Generarne uno nuovo invalida il
+   precedente. (Resta anche il servizio admin
+   `habix_confirm.create_pairing_code` per creare codici per altri.)
 4. Nell'app inserisci URL HA (https), nome telefono e codice →
-   **Abbina questo telefono**.
+   **Abbina questo telefono**. Il pannello si accorge da solo
+   dell'abbinamento e mostra il telefono attivo, con prova
+   impronta, rinomina e revoca in **Gestisci**.
 5. Qualsiasi integrazione/automazione chiama `habix_confirm.request`
    con `action_id`, titolo e descrizione: la notifica Companion
    parte da sola verso il telefono dell'utente (riconosciuto da

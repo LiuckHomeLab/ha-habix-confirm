@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 import voluptuous as vol
@@ -13,10 +14,50 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 import homeassistant.helpers.config_validation as cv
 
-from .const import DOMAIN, EVENT_CONFIRMED, EVENT_DENIED
+from .const import (
+    DOMAIN, EVENT_CONFIRMED, EVENT_DENIED, FRONTEND_URL, PANEL_ELEMENT,
+    PANEL_ICON, PANEL_TITLE, PANEL_URL, PANEL_URL_PATH, VERSION,
+)
 from .manager import HabixConfirmManager
+from .websocket import async_register_websocket
 
 _LOGGER = logging.getLogger(__name__)
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def _async_register_frontend(hass: HomeAssistant) -> None:
+    """Pannello utente in barra laterale, sempre visibile a tutti."""
+    if "frontend" not in hass.config.components or \
+            "http" not in hass.config.components:
+        return
+    try:
+        from homeassistant.components.frontend import (
+            async_register_built_in_panel, async_remove_panel)
+        from homeassistant.components.http import StaticPathConfig
+
+        frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(FRONTEND_URL, frontend_dir, False)])
+        try:
+            async_remove_panel(hass, PANEL_URL_PATH)
+        except (KeyError, ValueError):
+            pass
+        async_register_built_in_panel(
+            hass, component_name="custom", sidebar_title=PANEL_TITLE,
+            sidebar_icon=PANEL_ICON, frontend_url_path=PANEL_URL_PATH,
+            config={"_panel_custom": {
+                "name": PANEL_ELEMENT,
+                "module_url": f"{PANEL_URL}?v={VERSION}",
+                "embed_iframe": False, "trust_external": False}},
+            require_admin=False)
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("Registrazione pannello Habix Confirm fallita")
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    async_register_websocket(hass)
+    await _async_register_frontend(hass)
+    return True
 
 
 def _manager(hass: HomeAssistant) -> HabixConfirmManager:

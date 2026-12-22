@@ -135,6 +135,9 @@ class HabixConfirmManager:
         self.devices: dict[str, Any] = {}
         self._pairing: dict[str, Any] = {}
         self.challenges: dict[str, Any] = {}
+        # Esiti recenti (solo memoria): il pannello li interroga per la
+        # prova impronta, così sa se è stata confermata o annullata.
+        self._outcomes: dict[str, Any] = {}
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
@@ -145,6 +148,12 @@ class HabixConfirmManager:
 
     # ---------------------------------------------------------- abbinamento
     def create_pairing_code(self, user_id: str) -> str:
+        # Un solo codice attivo per utente: generare un nuovo codice
+        # (pannello self-service o servizio admin) invalida il vecchio.
+        self._pairing = {
+            key: entry for key, entry in self._pairing.items()
+            if entry["user_id"] != user_id
+        }
         code = f"{secrets.randbelow(900000) + 100000}"
         self._pairing[_hash(code)] = {
             "user_id": user_id,
@@ -186,6 +195,65 @@ class HabixConfirmManager:
         await self._async_save()
         return True
 
+    # ------------------------------------------- pannello utente (propri)
+    def devices_for_user(self, user_id: str) -> list[dict[str, Any]]:
+        """Solo i telefoni dell'utente, senza chiavi né token."""
+        out = []
+        for device_id, device in self.devices.items():
+            if device["user_id"] != user_id:
+                continue
+            out.append({
+                "device_id": device_id,
+                "device_name": device["device_name"],
+                "created_at": device.get("created_at"),
+                "last_confirmed_at": device.get("last_confirmed_at"),
+                "last_action": device.get("last_action"),
+            })
+        out.sort(key=lambda d: d["created_at"] or 0)
+        return out
+
+    async def async_rename_own(
+        self, user_id: str, device_id: str, name: str
+    ) -> bool:
+        device = self.devices.get(device_id)
+        name = (name or "").strip()[:60]
+        if not device or device["user_id"] != user_id or not name:
+            return False
+        device["device_name"] = name
+        await self._async_save()
+        return True
+
+    async def async_revoke_own(self, user_id: str, device_id: str) -> bool:
+        device = self.devices.get(device_id)
+        if not device or device["user_id"] != user_id:
+            return False
+        return await self.async_revoke(device_id)
+
+    def challenge_state(
+        self, user_id: str, challenge_id: str
+    ) -> str | None:
+        """pending/approved/denied/expired per una sfida dell'utente."""
+        self._purge_expired()
+        challenge = self.challenges.get(challenge_id)
+        if challenge and challenge["user_id"] == user_id:
+            return "pending"
+        outcome = self._outcomes.get(challenge_id)
+        if outcome and outcome["user_id"] == user_id:
+            return outcome["state"]
+        return None
+
+    def _record_outcome(self, challenge: dict[str, Any], state: str) -> None:
+        now = time.time()
+        self._outcomes = {
+            cid: out for cid, out in self._outcomes.items()
+            if out["at"] > now - 600
+        }
+        self._outcomes[challenge["challenge_id"]] = {
+            "state": state,
+            "user_id": challenge["user_id"],
+            "at": now,
+        }
+
     def device_for_token(self, token: str | None) -> tuple[str, dict] | None:
         if not token:
             return None
@@ -198,10 +266,10 @@ class HabixConfirmManager:
     # ---------------------------------------------------------------- sfide
     def _purge_expired(self) -> None:
         now = time.time()
-        self.challenges = {
-            cid: ch for cid, ch in self.challenges.items()
-            if ch["expires_at"] > now
-        }
+        for cid, ch in list(self.challenges.items()):
+            if ch["expires_at"] <= now:
+                self._record_outcome(ch, "expired")
+                del self.challenges[cid]
 
     def create_challenge(
         self,
@@ -220,9 +288,20 @@ class HabixConfirmManager:
                 did for did, dev in self.devices.items()
                 if user_id and dev["user_id"] == user_id
             ]
-            if len(matches) != 1:
+            if not matches:
                 return None
-            device_id = matches[0]
+            # Più telefoni dello stesso utente (pannello self-service):
+            # la sfida va a quello usato/abbinato più di recente, che è
+            # il telefono in mano; gli altri restano revocabili.
+            order = {did: i for i, did in enumerate(self.devices)}
+            device_id = max(
+                matches,
+                key=lambda did: (
+                    max(self.devices[did].get("last_confirmed_at") or 0,
+                        self.devices[did].get("created_at") or 0),
+                    order[did],
+                ),
+            )
         if device_id not in self.devices:
             return None
         challenge = {
@@ -346,6 +425,12 @@ class HabixConfirmManager:
         ):
             return None
         del self.challenges[challenge_id]
+        self._record_outcome(challenge, "approved")
+        # Ultima conferma per il pannello utente.
+        device["last_confirmed_at"] = int(time.time())
+        device["last_action"] = challenge["title"]
+        if self.hass is not None:
+            self.hass.async_create_task(self._async_save())
         self._schedule_clear_notification(challenge)
         return challenge
 
@@ -355,6 +440,7 @@ class HabixConfirmManager:
         if not challenge or challenge["device_id"] != device_id:
             return None
         del self.challenges[challenge_id]
+        self._record_outcome(challenge, "denied")
         self._schedule_clear_notification(challenge)
         return challenge
 
