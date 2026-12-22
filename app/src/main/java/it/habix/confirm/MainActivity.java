@@ -109,14 +109,33 @@ public class MainActivity extends Activity {
     private TextView updateStatus;
     private Button updateButton;
 
-    private JSONObject currentChallenge;
+    protected JSONObject currentChallenge;
     private boolean resumed;
-    private boolean promptShowing;
+    protected boolean promptShowing;
     private boolean fetchInFlight;
-    private String wantedChallengeId;
-    /** Aperta da deep link (HA/notifica): a sfida chiusa si
-     *  chiude da sola e si torna all'app chiamante. */
-    private boolean returnToCaller;
+    protected String wantedChallengeId;
+    /** Aperta da deep link (HA/notifica): niente controllo
+     *  aggiornamenti (non ritardare l'impronta) e chiusura immediata
+     *  se la sfida è già chiusa/scaduta. A richiesta conclusa l'app
+     *  si chiude sempre, anche aperta a mano. Da HA l'activity è
+     *  trasparente (ConfirmActivity): pagina HA visibile dietro,
+     *  solo prompt impronta; a mano dall'icona UI normale. */
+    protected boolean returnToCaller;
+
+    /** True solo in ConfirmActivity: niente UI, solo prompt. */
+    protected boolean isTransparentConfirm() {
+        return false;
+    }
+
+    /**
+     * Errore durante una richiesta. UI normale: messaggio e si resta
+     * aperti per riprovare/rifiutare. ConfirmActivity lo sovrascrive:
+     * avviso breve, eventuale rifiuto in HA e chiusura totale.
+     */
+    protected void handleFlowError(String message,
+                                   JSONObject challengeToReject) {
+        toast(message);
+    }
     private String autoPromptedChallengeId;
 
     // Aggiornamenti
@@ -310,7 +329,7 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    private void buildUi() {
+    protected void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20), dp(24), dp(20), dp(28));
@@ -547,19 +566,25 @@ public class MainActivity extends Activity {
     }
 
     private void setPairingExpanded(boolean expanded) {
+        if (pairingBody == null) {
+            return;
+        }
         pairingBody.setVisibility(expanded ? View.VISIBLE : View.GONE);
         pairingToggle.setText(expanded ? "Nascondi" : "Mostra");
     }
 
-    private void toast(String msg) {
+    protected void toast(String msg) {
         main.post(() -> {
+            if (messageView == null) {
+                return;
+            }
             messageView.setText(msg);
             messageView.setVisibility(
                     msg == null || msg.isEmpty() ? View.GONE : View.VISIBLE);
         });
     }
 
-    private boolean isPaired() {
+    protected boolean isPaired() {
         return prefs.getString("device_token", null) != null
                 && prefs.getString("ha_url", null) != null;
     }
@@ -576,6 +601,9 @@ public class MainActivity extends Activity {
 
     private void refreshStatus() {
         main.post(() -> {
+            if (statusDot == null) {
+                return;
+            }
             if (isPaired()) {
                 statusDot.setBackground(rounded(GREEN, 999, 0));
                 statusTitle.setText("Telefono abbinato");
@@ -593,6 +621,9 @@ public class MainActivity extends Activity {
     private void showChallenge(JSONObject ch) {
         currentChallenge = ch;
         main.post(() -> {
+            if (challengeTitle == null) {
+                return;
+            }
             if (ch == null) {
                 challengeTitle.setText("Nessuna richiesta in attesa.");
                 challengeDesc.setText(
@@ -630,6 +661,10 @@ public class MainActivity extends Activity {
             return;
         }
         Uri data = intent.getData();
+        if (Intent.ACTION_MAIN.equals(intent.getAction())) {
+            returnToCaller = false;
+            wantedChallengeId = null;
+        }
         if (data != null && "habixconfirm".equals(data.getScheme())) {
             // Deep link dalla notifica: ricorda quale richiesta aprire e
             // accendi/mostra la schermata anche da telefono bloccato;
@@ -638,7 +673,6 @@ public class MainActivity extends Activity {
             returnToCaller = true;
             setShowWhenLocked(true);
             setTurnScreenOn(true);
-            toast("Richiesta ricevuta: controllo…");
         }
     }
 
@@ -695,7 +729,9 @@ public class MainActivity extends Activity {
     /** Chiede l'impronta e firma il payload; callback su thread principale. */
     private interface SignCallback {
         void onSigned(String signatureBase64);
-        void onError(String message);
+        /** userCancelled: l'utente ha annullato il prompt impronta
+         *  (pulsante Annulla o annullamento di sistema da gesto). */
+        void onError(String message, boolean userCancelled);
     }
 
     private void signWithBiometric(String title, byte[] payload, SignCallback cb) {
@@ -714,7 +750,7 @@ public class MainActivity extends Activity {
                     .setNegativeButton("Annulla", executor,
                             (dialog, which) -> {
                                 promptShowing = false;
-                                cb.onError("Annullato.");
+                                cb.onError("Annullato.", true);
                             })
                     .build();
             prompt.authenticate(
@@ -732,20 +768,29 @@ public class MainActivity extends Activity {
                                 cb.onSigned(Base64.encodeToString(
                                         s.sign(), Base64.NO_WRAP));
                             } catch (Exception e) {
-                                cb.onError("Firma fallita: " + e.getMessage());
+                                cb.onError("Firma fallita: " + e.getMessage(),
+                                        false);
                             }
                         }
 
                         @Override
                         public void onAuthenticationError(int code, CharSequence msg) {
                             promptShowing = false;
-                            cb.onError("Impronta non confermata: " + msg);
+                            // Annulla passa dal pulsante negativo qui
+                            // sopra; questo copre l'annullamento da
+                            // gesto/sistema su richiesta dell'utente.
+                            boolean cancelled = code
+                                    == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED;
+                            cb.onError(cancelled
+                                    ? "Annullato."
+                                    : "Impronta non confermata: " + msg,
+                                    cancelled);
                         }
                     });
         } catch (Exception e) {
             promptShowing = false;
             cb.onError("Chiave non disponibile (nuova impronta registrata? "
-                    + "riabbina il telefono): " + e.getMessage());
+                    + "riabbina il telefono): " + e.getMessage(), false);
         }
     }
 
@@ -847,7 +892,10 @@ public class MainActivity extends Activity {
      */
     private void fetchPending(boolean autoPrompt, boolean quiet) {
         if (!isPaired()) {
-            if (!quiet) {
+            if (isTransparentConfirm()) {
+                handleFlowError("Telefono non abbinato: apri Habix "
+                        + "Confirm e abbinalo.", null);
+            } else if (!quiet) {
                 toast("Prima abbina il telefono.");
             }
             return;
@@ -882,11 +930,13 @@ public class MainActivity extends Activity {
                     String id = chosen.optString("challenge_id");
                     if (autoPrompt && resumed && !promptShowing
                             && !id.equals(autoPromptedChallengeId)) {
-                        // Una sola apertura automatica per richiesta: se
-                        // l'utente annulla, resta il pulsante manuale e
-                        // il controllo periodico non riapre il prompt.
+                        // Una sola apertura automatica per richiesta:
+                        // se l'utente annulla, la richiesta viene
+                        // rifiutata in HA e l'app si chiude.
                         autoPromptedChallengeId = id;
-                        toast("Conferma con l'impronta…");
+                        if (!isTransparentConfirm()) {
+                            toast("Conferma con l'impronta…");
+                        }
                         main.postDelayed(this::confirmCurrent, 350);
                     } else if (!quiet) {
                         toast("Richiesta in attesa di conferma.");
@@ -907,7 +957,10 @@ public class MainActivity extends Activity {
                     }
                 }
             } catch (Exception e) {
-                if (!quiet) {
+                if (isTransparentConfirm()) {
+                    handleFlowError("Controllo richieste fallito: "
+                            + e.getMessage(), null);
+                } else if (!quiet) {
                     toast("Controllo fallito: " + e.getMessage());
                 }
             } finally {
@@ -928,15 +981,27 @@ public class MainActivity extends Activity {
         return payload.getBytes(StandardCharsets.UTF_8);
     }
 
-    /** Sfida chiusa da deep link: breve conferma visiva, poi
-     *  chiusura e ritorno a Home Assistant. */
-    private void closeAndReturn(String message) {
-        toast(message);
+    /**
+     * Richiesta conclusa (confermata, rifiutata o annullata): breve
+     * conferma visiva, poi l'app si chiude proprio — rimossa anche
+     * dalle recenti — e si torna a Home Assistant o all'app che era
+     * sotto, sia che Habix Confirm sia stata aperta da deep link
+     * (pannello/notifica) sia a mano dall'icona.
+     */
+    protected void closeAndReturn(String message) {
+        // Da HA (trasparente) niente messaggio in-app: si chiude
+        // subito e l'esito lo mostra Home Assistant. A mano, breve
+        // conferma visiva prima della chiusura.
+        if (!isTransparentConfirm()) {
+            toast(message);
+        }
+        resumed = false;
+        main.removeCallbacks(pollRunnable);
         main.postDelayed(() -> {
-            if (!isFinishing()) {
-                finish();
+            if (!isFinishing() && !isDestroyed()) {
+                finishAndRemoveTask();
             }
-        }, 600);
+        }, isTransparentConfirm() ? 200 : 600);
     }
 
     private void confirmCurrent() {
@@ -957,25 +1022,45 @@ public class MainActivity extends Activity {
                                 http("POST", "/api/habix_confirm/respond",
                                         body, true);
                                 showChallenge(null);
-                                if (returnToCaller) {
-                                    closeAndReturn(
-                                            "Confermato con impronta ✓");
-                                } else {
-                                    toast("Confermato con impronta ✓");
-                                    fetchPending(true, true);
-                                }
+                                closeAndReturn(
+                                        "Confermato con impronta ✓");
                             } catch (Exception e) {
-                                toast("Invio conferma fallito: "
-                                        + e.getMessage());
+                                handleFlowError(
+                                        "Invio conferma fallito: "
+                                        + e.getMessage(), null);
                             }
                         });
                     }
 
                     @Override
-                    public void onError(String message) {
-                        toast(message);
+                    public void onError(String message,
+                                        boolean userCancelled) {
+                        if (userCancelled) {
+                            // Annullata l'impronta: rifiuta la richiesta
+                            // in HA (così il pannello non resta in attesa
+                            // fino a scadenza e la notifica sparisce) e
+                            // chiuditi, tornando a Home Assistant.
+                            rejectAndClose(ch, "Conferma annullata.");
+                        } else {
+                            handleFlowError(message, ch);
+                        }
                     }
                 });
+    }
+
+    /** Rifiuta la richiesta in HA e chiude l'app in ogni caso:
+     *  se la rete non risponde, la sfida scade da sola in HA. */
+    protected void rejectAndClose(JSONObject ch, String message) {
+        inBackground(() -> {
+            try {
+                JSONObject body = new JSONObject()
+                        .put("challenge_id", ch.optString("challenge_id"));
+                http("POST", "/api/habix_confirm/reject", body, true);
+            } catch (Exception ignored) {
+            }
+            showChallenge(null);
+            closeAndReturn(message);
+        });
     }
 
     private void rejectCurrent() {
@@ -989,14 +1074,10 @@ public class MainActivity extends Activity {
                         .put("challenge_id", ch.optString("challenge_id"));
                 http("POST", "/api/habix_confirm/reject", body, true);
                 showChallenge(null);
-                if (returnToCaller) {
-                    closeAndReturn("Richiesta rifiutata.");
-                } else {
-                    toast("Richiesta rifiutata.");
-                    fetchPending(true, true);
-                }
+                closeAndReturn("Richiesta rifiutata.");
             } catch (Exception e) {
-                toast("Rifiuto fallito: " + e.getMessage());
+                handleFlowError("Rifiuto fallito: " + e.getMessage(),
+                        null);
             }
         });
     }
@@ -1011,7 +1092,8 @@ public class MainActivity extends Activity {
                     }
 
                     @Override
-                    public void onError(String message) {
+                    public void onError(String message,
+                                        boolean userCancelled) {
                         toast(message);
                     }
                 });
@@ -1040,6 +1122,9 @@ public class MainActivity extends Activity {
     private void setUpdateUi(String status, String buttonLabel,
                              boolean buttonEnabled) {
         main.post(() -> {
+            if (updateStatus == null) {
+                return;
+            }
             updateStatus.setText(status);
             updateButton.setText(buttonLabel);
             updateButton.setEnabled(buttonEnabled);

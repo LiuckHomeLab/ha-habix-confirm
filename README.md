@@ -50,9 +50,16 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
    su un servizio preciso). Vale anche per chi crea la sfida dal
    manager, come Key Vault. Tocco sulla notifica — o deep link
    diretto da un pannello, come «Sblocca con impronta» di Key
-   Vault — apre Habix Confirm con prompt impronta automatico; a
-   conferma o rifiuto l'app si chiude e si torna a Home Assistant,
-   e la notifica viene rimossa dal telefono.
+   Vault — apre Habix Confirm in trasparenza sopra la pagina di
+   Home Assistant, che resta visibile dietro: niente interfaccia
+   dell'app, solo il prompt impronta automatico. A conferma,
+   rifiuto o annullamento dell'impronta l'app si chiude proprio e
+   si torna a Home Assistant, e la notifica viene rimossa dal
+   telefono. Annullare il prompt rifiuta la richiesta in HA, così
+   chi attende lo sa subito invece di aspettare la scadenza.
+   Aperta invece a mano dall'icona, l'app mostra la UI normale
+   (abbinamento, aggiornamenti, prova impronta); anche da lì, a
+   richiesta confermata o annullata si chiude del tutto.
    Alla conferma verificata parte l'evento
    `habix_confirm_confirmed`; al rifiuto `habix_confirm_denied`.
 
