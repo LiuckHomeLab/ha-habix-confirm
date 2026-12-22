@@ -37,8 +37,11 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
 4. Nell'app inserisci URL HA (https), nome telefono e codice →
    **Abbina questo telefono**.
 5. Qualsiasi integrazione/automazione chiama `habix_confirm.request`
-   con `action_id`, titolo, descrizione e (opzionale) servizio di
-   notifica Companion per il deep link `habixconfirm://challenge/<id>`.
+   con `action_id`, titolo e descrizione: la notifica Companion con
+   deep link `habixconfirm://challenge/<id>` parte da sola verso il
+   telefono dell'utente (riconosciuto da persona e device tracker;
+   `notify_service` opzionale la forza su un servizio preciso). Vale
+   anche per chi crea la sfida dal manager, come Key Vault.
    Alla conferma verificata parte l'evento
    `habix_confirm_confirmed`; al rifiuto `habix_confirm_denied`.
 

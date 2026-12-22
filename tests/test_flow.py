@@ -50,6 +50,8 @@ for name in ("const", "manager"):
 
 HabixConfirmManager = sys.modules["habix_confirm.manager"].HabixConfirmManager
 canonical_payload = sys.modules["habix_confirm.manager"].canonical_payload
+resolve_notify_service = \
+    sys.modules["habix_confirm.manager"].resolve_notify_service
 
 
 async def main() -> None:
@@ -110,7 +112,40 @@ async def main() -> None:
     # Revoca
     assert await manager.async_revoke(paired["device_id"])
     assert manager.device_for_token(paired["device_token"]) is None
-    print("PASS: abbinamento, firma, replay, chiave sbagliata, rifiuto, revoca")
+    # Notifica: telefono dell'utente riconosciuto da persona/tracker,
+    # citofono Companion escluso anche se tra i tracker della persona.
+    people = [
+        {"user_id": "user-luca", "name": "Luca Esempio",
+         "device_trackers": ["device_tracker.redmi_luca",
+                             "device_tracker.doorbell"]},
+        {"user_id": "user-anna", "name": "Anna Esempio",
+         "device_trackers": ["device_tracker.23090ra98g"]},
+    ]
+    entity_device = {
+        "device_tracker.redmi_luca": "dev-luca",
+        "device_tracker.doorbell": "dev-doorbell",
+        "device_tracker.23090ra98g": "dev-anna",
+    }
+    devices = {
+        "dev-luca": {"name_by_user": None, "name": "telefono luca"},
+        "dev-doorbell": {"name_by_user": None,
+                         "name": "Doorbell Companion Android abc"},
+        "dev-anna": {"name_by_user": None, "name": "23090RA98G"},
+    }
+    services = ["send_message", "famiglia", "mobile_app_telefono_luca",
+                "mobile_app_23090ra98g",
+                "mobile_app_doorbell_companion_android_abc"]
+    assert resolve_notify_service(
+        "user-luca", people, entity_device, devices, services) == \
+        "mobile_app_telefono_luca"
+    assert resolve_notify_service(
+        "user-anna", people, entity_device, devices, services) == \
+        "mobile_app_23090ra98g"
+    assert resolve_notify_service(
+        "user-ignoto", people, entity_device, devices, services) is None
+
+    print("PASS: abbinamento, firma, replay, chiave sbagliata, rifiuto, "
+          "revoca, notifica Companion per utente")
 
 
 asyncio.run(main())

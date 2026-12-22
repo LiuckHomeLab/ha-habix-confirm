@@ -35,7 +35,7 @@ request:
         text:
     notify_service:
       name: Servizio notifica
-      description: Es. notify.mobile_app_telefono per il deep link all'app.
+      description: Vuoto = telefono Companion dell'utente riconosciuto automaticamente. Es. notify.mobile_app_telefono per forzarne uno.
       selector:
         text:
 revoke_device:

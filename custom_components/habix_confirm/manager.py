@@ -10,8 +10,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
+import re
 import secrets
 import time
+import unicodedata
 import uuid
 from typing import Any
 
@@ -23,6 +26,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .const import CHALLENGE_TTL_SECONDS, DOMAIN, PAIRING_TTL_SECONDS
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _hash(value: str) -> str:
@@ -58,6 +63,67 @@ def verify_signature(public_key_b64: str, payload: bytes, signature_b64: str) ->
         return True
     except (InvalidSignature, ValueError, TypeError):
         return False
+
+
+def _slug(value: Any) -> str:
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def resolve_notify_service(user_id, people, entity_device, devices,
+                           services) -> str | None:
+    """Servizio Companion del telefono di un utente HA, senza config.
+
+    Persona (``user_id``) -> suoi device_tracker -> dispositivo nel
+    registro -> servizio ``notify.mobile_app_*`` il cui suffisso è lo
+    slug del nome dispositivo. Il citofono Companion non è un telefono
+    personale e viene escluso. Solo match univoci: mai indovinare il
+    destinatario di una richiesta di conferma. Fallback: primo nome
+    della persona come token esatto e univoco nel suffisso servizio.
+    """
+    candidates = [
+        str(service) for service in services or []
+        if str(service).startswith("mobile_app_")
+        and "doorbell_companion" not in str(service)
+    ]
+    person = next(
+        (p for p in people or [] if p.get("user_id") == user_id), None)
+    if person is None:
+        return None
+    person_devices = {
+        entity_device[tracker]
+        for tracker in person.get("device_trackers") or []
+        if tracker in (entity_device or {})
+    }
+    matches = []
+    for service in candidates:
+        suffix = service[len("mobile_app_"):]
+        for device_id in person_devices:
+            device = (devices or {}).get(device_id)
+            if device is None:
+                continue
+            if isinstance(device, dict):
+                names = (device.get("name_by_user"), device.get("name"))
+            else:
+                names = (getattr(device, "name_by_user", None),
+                         getattr(device, "name", None))
+            if any(_slug(name) == suffix for name in names):
+                matches.append(service)
+                break
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        return None
+    first = _slug(str(person.get("name") or "").split()[0]) \
+        if person.get("name") else ""
+    if not first:
+        return None
+    matches = [
+        service for service in candidates
+        if first in service[len("mobile_app_"):].split("_")
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 class HabixConfirmManager:
@@ -146,6 +212,7 @@ class HabixConfirmManager:
         data: dict[str, Any] | None,
         device_id: str | None = None,
         user_id: str | None = None,
+        notify_service: str | None = None,
     ) -> dict[str, Any] | None:
         self._purge_expired()
         if device_id is None:
@@ -171,7 +238,80 @@ class HabixConfirmManager:
             "expires_at": int(time.time()) + CHALLENGE_TTL_SECONDS,
         }
         self.challenges[challenge["challenge_id"]] = challenge
+        # La notifica parte sempre da qui: anche chi crea la sfida dal
+        # manager (es. Key Vault) senza passare dal servizio
+        # habix_confirm.request deve far arrivare la richiesta sul
+        # telefono, altrimenti l'utente deve aprire l'app a mano.
+        if self.hass is not None:
+            self.hass.async_create_task(
+                self._async_notify(challenge, notify_service))
         return challenge
+
+    async def _async_notify(self, challenge: dict[str, Any],
+                            notify_service: str | None = None) -> None:
+        service = notify_service
+        if not service:
+            service = self._resolve_notify_service(challenge["user_id"])
+            if service:
+                service = f"notify.{service}"
+        if not service:
+            _LOGGER.warning(
+                "Habix Confirm: nessun servizio Companion trovato per "
+                "l'utente della sfida %s; notifica non inviata",
+                challenge["action_id"])
+            return
+        domain, _, name = service.partition(".")
+        deep_link = f"habixconfirm://challenge/{challenge['challenge_id']}"
+        try:
+            await self.hass.services.async_call(
+                domain, name,
+                {
+                    "title": challenge["title"],
+                    "message": challenge["description"]
+                    or "Tocca per confermare con l'impronta",
+                    "data": {
+                        "clickAction": deep_link,
+                        "url": deep_link,
+                        "tag": f"habix-confirm-{challenge['challenge_id']}",
+                        # Consegna immediata: la sfida scade in 90 s.
+                        "priority": "high",
+                        "ttl": 0,
+                    },
+                },
+                blocking=True,
+            )
+            _LOGGER.info("Habix Confirm: notifica inviata a %s", service)
+        except Exception:  # noqa: BLE001 - la sfida resta valida in app
+            _LOGGER.exception(
+                "Habix Confirm: invio notifica a %s fallito", service)
+
+    def _resolve_notify_service(self, user_id: str) -> str | None:
+        people = []
+        for state in self.hass.states.async_all("person"):
+            attrs = state.attributes or {}
+            if attrs.get("user_id"):
+                people.append({
+                    "user_id": attrs["user_id"],
+                    "name": attrs.get("friendly_name") or "",
+                    "device_trackers": list(attrs.get("device_trackers")
+                                            or []),
+                })
+        devices: dict[str, Any] = {}
+        entity_device: dict[str, str] = {}
+        try:
+            from homeassistant.helpers import device_registry as dr
+            from homeassistant.helpers import entity_registry as er
+
+            for device in dr.async_get(self.hass).devices.values():
+                devices[device.id] = device
+            for entry in er.async_get(self.hass).entities.values():
+                if entry.device_id:
+                    entity_device[entry.entity_id] = entry.device_id
+        except Exception:  # noqa: BLE001 - fallback per nome persona
+            _LOGGER.debug("Registri non disponibili", exc_info=True)
+        services = self.hass.services.async_services().get("notify", {})
+        return resolve_notify_service(
+            user_id, people, entity_device, devices, services.keys())
 
     def pending_for_device(self, device_id: str) -> list[dict[str, Any]]:
         self._purge_expired()

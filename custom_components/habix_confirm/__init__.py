@@ -54,31 +54,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             data=call.data.get("data"),
             device_id=call.data.get("device_id"),
             user_id=call.data.get("user_id"),
+            # Vuoto = telefono Companion dell'utente riconosciuto da
+            # solo; la notifica parte dal manager in ogni caso.
+            notify_service=call.data.get("notify_service"),
         )
         if challenge is None:
             raise vol.Invalid("Dispositivo non abbinato o ambiguo")
-        notify_service = call.data.get("notify_service")
-        if notify_service:
-            domain, _, service = notify_service.partition(".")
-            await hass.services.async_call(
-                domain,
-                service,
-                {
-                    "title": challenge["title"],
-                    "message": challenge["description"]
-                    or "Tocca per confermare con l'impronta",
-                    "data": {
-                        "clickAction":
-                            f"habixconfirm://challenge/{challenge['challenge_id']}",
-                        "tag": f"habix-confirm-{challenge['challenge_id']}",
-                        # Consegna immediata: la sfida scade in 90 s e il
-                        # tocco deve aprire subito l'impronta nell'app.
-                        "priority": "high",
-                        "ttl": 0,
-                    },
-                },
-                blocking=False,
-            )
         return {"challenge_id": challenge["challenge_id"]}
 
     async def revoke_device(call: ServiceCall) -> None:
