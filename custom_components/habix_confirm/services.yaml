@@ -1,0 +1,49 @@
+create_pairing_code:
+  name: Crea codice di abbinamento
+  description: Codice monouso (10 minuti) per abbinare l'app Habix Confirm. Solo amministratori.
+  fields:
+    user_id:
+      name: Utente HA
+      description: Utente a cui legare il telefono (vuoto = te stesso).
+      selector:
+        text:
+request:
+  name: Richiedi conferma con impronta
+  description: Crea una sfida monouso; alla conferma verificata parte l'evento habix_confirm_confirmed.
+  fields:
+    action_id:
+      name: Azione
+      required: true
+      selector:
+        text:
+    title:
+      name: Titolo
+      selector:
+        text:
+    description:
+      name: Descrizione
+      description: Cosa sta approvando l'utente, mostrato nell'app.
+      selector:
+        text:
+    device_id:
+      name: Dispositivo
+      selector:
+        text:
+    user_id:
+      name: Utente HA
+      selector:
+        text:
+    notify_service:
+      name: Servizio notifica
+      description: Es. notify.mobile_app_telefono per il deep link all'app.
+      selector:
+        text:
+revoke_device:
+  name: Revoca dispositivo
+  description: Rimuove chiave pubblica e token del telefono. Solo amministratori.
+  fields:
+    device_id:
+      name: Dispositivo
+      required: true
+      selector:
+        text:

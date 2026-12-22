@@ -1,0 +1,16 @@
+{
+  "domain": "habix_confirm",
+  "name": "Habix Confirm",
+  "codeowners": [
+    "@LiuckHomeLab"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "http"
+  ],
+  "documentation": "https://github.com/LiuckHomeLab/ha-habix-confirm",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/LiuckHomeLab/ha-habix-confirm/issues",
+  "version": "0.1.0"
+}

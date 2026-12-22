@@ -1,0 +1,58 @@
+name: Release
+
+# Crea automaticamente la release GitHub quando la versione in
+# custom_components/*/manifest.json non ha ancora un tag v<versione>.
+# Note della release: file RELEASE-<versione>.md nella radice del repo
+# (se manca, note generate automaticamente).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "custom_components/*/manifest.json"
+      - "RELEASE-*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Leggi versione dal manifest
+        id: version
+        run: |
+          manifest=$(ls custom_components/*/manifest.json | head -n 1)
+          version=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$manifest")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Controlla se il tag esiste già
+        id: check
+        run: |
+          if git rev-parse "refs/tags/${{ steps.version.outputs.tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Crea la release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          notes="RELEASE-${{ steps.version.outputs.version }}.md"
+          if [ -f "$notes" ]; then
+            gh release create "${{ steps.version.outputs.tag }}" \
+              --title "v${{ steps.version.outputs.version }}" \
+              --notes-file "$notes"
+          else
+            gh release create "${{ steps.version.outputs.tag }}" \
+              --title "v${{ steps.version.outputs.version }}" \
+              --generate-notes
+          fi
