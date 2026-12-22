@@ -1,5 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Design system Habix: base neutra Home. ConfirmActivity
+         resta trasparente (tema dedicato qui sotto). -->
+    <style name="Theme.HabixConfirm"
+        parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101112</item>
+        <item name="android:statusBarColor">#101112</item>
+        <item name="android:navigationBarColor">#101112</item>
+        <item name="android:colorAccent">#4A7D8F</item>
+        <item name="android:textColorPrimary">#F5F5F5</item>
+        <item name="android:textColorSecondary">#A8ADB3</item>
+    </style>
+
     <!-- Apertura da Home Assistant: finestra trasparente, pagina HA
          visibile dietro, solo prompt impronta. -->
     <style name="Theme.HabixConfirm.Transparent"

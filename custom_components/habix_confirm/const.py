@@ -1,7 +1,7 @@
 """Costanti Habix Confirm."""
 
 DOMAIN = "habix_confirm"
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 EVENT_CONFIRMED = "habix_confirm_confirmed"
 EVENT_DENIED = "habix_confirm_denied"
 PAIRING_TTL_SECONDS = 600
@@ -20,7 +20,7 @@ PANEL_URL = "/habix_confirm/habix-confirm-panel.js"
 # App Android: versione disponibile per il primo download dal
 # pannello. Va allineata ad app-version.json a ogni release dell'app
 # (l'app poi si aggiorna da sola dall'interno).
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.2"
 APP_APK_URL = (
     "https://raw.githubusercontent.com/LiuckHomeLab/ha-habix-confirm"
     f"/main/habix-confirm-{APP_VERSION}.apk"

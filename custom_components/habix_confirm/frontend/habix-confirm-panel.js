@@ -1,4 +1,4 @@
-// Habix Confirm Panel v0.1.4
+// Habix Confirm Panel v0.1.5
 // Pannello utente per tutti (non solo admin), voce "Habix Confirm"
 // sempre visibile in barra laterale: ognuno scarica l'app Android,
 // abbina il proprio telefono con codice monouso generato da solo e
@@ -509,14 +509,14 @@ class HabixConfirmPanel extends HTMLElement {
   _downloadBtn(label) {
     const url = this._status?.apk_url || "";
     const version = this._status?.app_version || "";
-    return `<a class="btn amber" href="${esc(url)}" rel="noopener">
+    return `<a class="btn grad" href="${esc(url)}" rel="noopener">
       ${DOWNLOAD_SVG}${esc(label)}${version ? ` · v${esc(version)}` : ""}
       </a>`;
   }
   _activateHtml() {
     return `
       <div class="hero">
-        <div class="hero-print">${printSvg(58, "#ffb020", 1.45)}</div>
+        <div class="hero-print">${printSvg(58, "#CFE6EE", 1.45)}</div>
         <h2>Conferma con l'impronta</h2>
         <p>Sblocca <b>Key Vault</b> e conferma le azioni importanti
         toccando il sensore del telefono, senza scrivere codici.</p>
@@ -542,7 +542,7 @@ class HabixConfirmPanel extends HTMLElement {
       </div>
       <div class="stack">
         ${this._downloadBtn("Scarica app Android")}
-        <button class="btn grad" data-act="pair">
+        <button class="btn secondary" data-act="pair">
           Ho installato l'app → Abbina telefono</button>
       </div>
       <p class="note">Sei su computer? Apri questa pagina dal telefono,
@@ -604,7 +604,7 @@ class HabixConfirmPanel extends HTMLElement {
           <div class="kv"><span class="k">App</span>
             <span class="v">aggiornamenti dentro l'app</span></div>
         </div>
-        <button class="btn grad" data-act="test"
+        <button class="btn secondary" data-act="test"
           data-device="${esc(device.device_id)}">
           ${printSvg(20, "#fff", 1.8)}Prova impronta ora</button>
       </div>`;
@@ -619,7 +619,7 @@ class HabixConfirmPanel extends HTMLElement {
       <div class="card">
         <h3>Come funziona</h3>
         <ul class="how">
-          <li><span class="ic">${printSvg(16, "#ffb020", 2)}</span>
+          <li><span class="ic">${printSvg(16, "#6FA8BB", 2)}</span>
             Quando serve una conferma, la richiesta di impronta compare
             sopra la pagina di Home Assistant.</li>
           <li><span class="ic">${CHECK_SVG}</span>
@@ -651,7 +651,7 @@ class HabixConfirmPanel extends HTMLElement {
             <input id="rename-input" type="text" maxlength="60"
               value="${esc(device.device_name)}"></label>
           <div class="btn-row">
-            <button class="btn grad" data-act="rename-save"
+            <button class="btn secondary" data-act="rename-save"
               data-device="${esc(device.device_id)}">Salva nome</button>
             <button class="btn ghost" data-act="rename-cancel">
               Annulla</button>
@@ -705,7 +705,7 @@ class HabixConfirmPanel extends HTMLElement {
     let body = "";
     if (this._view === "loading")
       body = `<div class="center">
-        <div class="hero-print">${printSvg(58, "#ffb020", 1.45)}</div>
+        <div class="hero-print">${printSvg(58, "#CFE6EE", 1.45)}</div>
         <p class="muted">Caricamento…</p></div>`;
     else if (this._view === "error")
       body = `<div class="card"><h3>Qualcosa non va</h3>
@@ -760,79 +760,67 @@ class HabixConfirmPanel extends HTMLElement {
     return `
     *{box-sizing:border-box}
     :host{display:block;min-height:100%;color-scheme:dark;
-      background:#060f22;color:#eef4ff;
+      background:#101112;color:#F5F5F5;
       font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,
         var(--paper-font-body1_-_font-family,sans-serif)}
     .wrap{max-width:760px;margin:auto;padding:16px 16px 44px;
       position:relative}
-    .wrap::before{content:"";position:absolute;inset:0 0 auto 0;
-      height:260px;pointer-events:none;
-      background:radial-gradient(520px 240px at 14% -60px,
-        rgba(0,145,201,.36),transparent 65%),
-        radial-gradient(560px 260px at 90% -40px,
-        rgba(103,58,183,.38),transparent 65%)}
-    .wrap>*{position:relative}
     header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
     ha-menu-button{color:#fff;flex:none}
     .logo{width:44px;height:44px;flex:none;border-radius:13px;
-      background:linear-gradient(140deg,#0091c9,#673ab7);
-      display:grid;place-items:center;
-      box-shadow:0 8px 22px rgba(40,70,200,.45)}
+      background:linear-gradient(120deg,#1F4E5F,#2F4F74 55%,#4B3F6E);
+      display:grid;place-items:center}
     .brand{min-width:0;flex:1}
     .brand b{font-size:21px;display:block;white-space:nowrap;
       overflow:hidden;text-overflow:ellipsis}
-    .brand small{color:#9db4d6;font-size:12.5px;display:block}
+    .brand small{color:#A8ADB3;font-size:12.5px;display:block}
     main{display:flex;flex-direction:column;gap:14px}
-    .card{background:rgba(16,34,64,.72);border:1px solid
-      rgba(140,180,255,.22);border-radius:22px;padding:18px;
-      box-shadow:0 14px 36px rgba(0,0,0,.38)}
+    .card{background:#1B1C1E;border:1px solid rgba(255,255,255,.09);
+      border-radius:18px;padding:18px}
     .card h3{margin:0 0 6px;font-size:17px}
-    .muted{color:#b9cbe8;font-size:14.5px;line-height:1.55;margin:6px 0}
-    .note{color:#9db4d6;font-size:13.5px;line-height:1.55;margin:0 4px}
+    .muted{color:#A8ADB3;font-size:14.5px;line-height:1.55;margin:6px 0}
+    .note{color:#A8ADB3;font-size:13.5px;line-height:1.55;margin:0 4px}
     .stack{display:flex;flex-direction:column;gap:10px}
     .btn{display:flex;align-items:center;justify-content:center;gap:9px;
       width:100%;border:0;border-radius:14px;padding:14px 16px;
       font:inherit;font-size:15.5px;font-weight:700;color:#fff;
       cursor:pointer;text-decoration:none;text-align:center}
     .btn:active{transform:scale(.985)}
-    .btn.amber{background:#ffb020;color:#2a1a00;
-      box-shadow:0 12px 26px rgba(255,176,32,.32)}
-    .btn.grad{background:linear-gradient(120deg,#0091c9,#673ab7);
-      box-shadow:0 12px 26px rgba(60,80,220,.42)}
-    .btn.ghost{background:rgba(255,255,255,.07);
-      border:1px solid rgba(255,255,255,.16);color:#e6efff;
+    .btn.grad{background:linear-gradient(120deg,#1F4E5F,#2F4F74 55%,#4B3F6E);color:#fff}
+    .btn.secondary{background:#232527;border:1px solid rgba(255,255,255,.09);
+      color:#F5F5F5}
+    .btn.ghost{background:#232527;
+      border:1px solid rgba(255,255,255,.09);color:#F5F5F5;
       font-weight:500;box-shadow:none}
-    .btn.red{background:rgba(255,90,90,.13);
-      border:1px solid rgba(255,90,90,.45);color:#ff8a8a;box-shadow:none}
-    .btn.red-solid{background:#e5484d;color:#fff;
-      box-shadow:0 12px 26px rgba(229,72,77,.35)}
+    .btn.red{background:rgba(248,113,113,.14);
+      border:1px solid rgba(248,113,113,.35);color:#FCA5A5;box-shadow:none}
+    .btn.red-solid{background:rgba(248,113,113,.14);color:#FCA5A5;
+      border:1px solid rgba(248,113,113,.55)}
     .card .btn{margin-top:14px}
     .btn-row{display:flex;gap:10px}
     .btn-row .btn{flex:1;margin-top:0}
     .dev .btn-row{margin-top:14px}
     .pill{display:inline-flex;align-items:center;gap:7px;
       border-radius:999px;padding:5px 12px;font-size:13px;font-weight:700}
-    .pill-green{background:rgba(52,211,153,.15);color:#4ade9e;
-      border:1px solid rgba(52,211,153,.4)}
-    .pill-amber{background:rgba(255,176,32,.14);color:#ffb020;
-      border:1px solid rgba(255,176,32,.42)}
-    .pill-grey{background:rgba(255,255,255,.07);color:#8fa5c4;
-      border:1px solid rgba(255,255,255,.14)}
-    .pulse-dot{width:8px;height:8px;border-radius:50%;background:#ffb020;
+    .pill-green{background:rgba(52,211,153,.14);color:#6EE7B7;
+      border:1px solid rgba(52,211,153,.35)}
+    .pill-amber{background:rgba(251,191,36,.14);color:#FCD34D;
+      border:1px solid rgba(251,191,36,.35)}
+    .pill-grey{background:#232527;color:#A8ADB3;
+      border:1px solid rgba(255,255,255,.09)}
+    .pulse-dot{width:8px;height:8px;border-radius:50%;background:#FBBF24;
       animation:pulse 1.3s ease-in-out infinite}
     @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}
       50%{opacity:.35;transform:scale(.75)}}
     .hero{text-align:center;padding:10px 6px 2px}
     .hero-print{width:104px;height:104px;margin:2px auto 14px;
       border-radius:30px;
-      background:linear-gradient(150deg,rgba(0,145,201,.28),
-        rgba(103,58,183,.34));
-      border:1px solid rgba(140,180,255,.35);display:flex;
-      align-items:center;justify-content:center;
-      box-shadow:0 18px 42px rgba(40,70,200,.45),
-        inset 0 1px 0 rgba(255,255,255,.22)}
+      background:linear-gradient(145deg,rgba(31,78,95,.45),
+        rgba(75,63,110,.4));
+      border:1px solid rgba(111,168,187,.5);display:flex;
+      align-items:center;justify-content:center}
     .hero h2{font-size:25px;font-weight:900;margin:0 0 8px}
-    .hero p{margin:0 auto;max-width:380px;color:#b9cbe8;font-size:15px;
+    .hero p{margin:0 auto;max-width:380px;color:#A8ADB3;font-size:15px;
       line-height:1.55}
     .hero p b{color:#fff}
     .center{text-align:center;padding-top:30px}
@@ -841,17 +829,15 @@ class HabixConfirmPanel extends HTMLElement {
     .step{display:flex;gap:13px;align-items:flex-start}
     .step-n{flex:0 0 auto;width:30px;height:30px;border-radius:50%;
       display:flex;align-items:center;justify-content:center;
-      font-weight:900;font-size:15px;color:#2a1a00;background:#ffb020;
-      box-shadow:0 6px 16px rgba(255,176,32,.35)}
+      font-weight:900;font-size:15px;color:#111;background:#F5F5F5}
     .step h4{margin:3px 0 3px;font-size:15.5px}
-    .step p{margin:0;color:#b9cbe8;font-size:14px;line-height:1.5}
+    .step p{margin:0;color:#A8ADB3;font-size:14px;line-height:1.5}
     .step p b{color:#fff}
     .code-card{text-align:center;padding:22px 18px}
     .code{font-family:ui-monospace,Menlo,monospace;font-size:52px;
-      font-weight:700;letter-spacing:6px;margin:10px 0 6px;color:#fff;
-      text-shadow:0 0 34px rgba(0,180,255,.55)}
+      font-weight:700;letter-spacing:6px;margin:10px 0 6px;color:#F5F5F5}
     .countdown{display:flex;align-items:center;justify-content:center;
-      gap:7px;color:#ffb020;font-weight:700;font-size:15px}
+      gap:7px;color:#FBBF24;font-weight:700;font-size:15px}
     .countdown .t{font-family:ui-monospace,Menlo,monospace}
     .qr-row{display:flex;gap:16px;align-items:center}
     .qr{flex:0 0 auto;width:120px;height:120px;background:#fff;
@@ -861,63 +847,62 @@ class HabixConfirmPanel extends HTMLElement {
     .phone-head{display:flex;align-items:center;gap:14px}
     .phone-ico{flex:0 0 auto;width:54px;height:54px;border-radius:16px;
       display:flex;align-items:center;justify-content:center;
-      background:linear-gradient(140deg,rgba(0,145,201,.35),
-        rgba(103,58,183,.4));
-      border:1px solid rgba(140,180,255,.35);color:#cfe6ff}
+      background:#232527;
+      border:1px solid rgba(255,255,255,.09);color:#A8ADB3}
     .phone-head h3{margin:0 0 5px;font-size:19px}
     .kvs{margin-top:8px}
     .kv{display:flex;justify-content:space-between;gap:14px;
-      padding:11px 0;border-top:1px solid rgba(255,255,255,.08);
+      padding:11px 0;border-top:1px solid rgba(255,255,255,.09);
       font-size:14.5px}
     .kv:first-child{border-top:0}
-    .kv .k{color:#9db4d6;flex:0 0 auto}
+    .kv .k{color:#A8ADB3;flex:0 0 auto}
     .kv .v{text-align:right;font-weight:500}
     .how{display:flex;flex-direction:column;gap:12px;margin:12px 0 0;
       padding:0}
     .how li{display:flex;gap:11px;align-items:flex-start;list-style:none;
-      font-size:14.5px;color:#c6d6f0;line-height:1.5}
+      font-size:14.5px;color:#A8ADB3;line-height:1.5}
     .how .ic{flex:0 0 auto;width:30px;height:30px;border-radius:10px;
-      background:rgba(255,176,32,.14);
-      border:1px solid rgba(255,176,32,.35);color:#ffb020;
+      background:#232527;
+      border:1px solid rgba(255,255,255,.09);color:#6FA8BB;
       display:flex;align-items:center;justify-content:center}
     .section-title{font-size:19px;margin:2px 2px 0}
     .field{display:block;font-size:12px;letter-spacing:.06em;
-      text-transform:uppercase;color:#91a5ba;font-weight:800;
+      text-transform:uppercase;color:#7D838A;font-weight:800;
       margin-top:16px}
-    .field input{width:100%;background:#0e1621;
-      border:1px solid #2a3a4f;color:#fff;border-radius:13px;
+    .field input{width:100%;background:#141516;
+      border:1px solid rgba(255,255,255,.09);color:#F5F5F5;border-radius:12px;
       padding:11px 12px;font:inherit;font-size:15px;margin-top:6px;
       text-transform:none;letter-spacing:normal;font-weight:400}
-    .field input:focus{outline:2px solid rgba(0,145,201,.65);
-      border-color:#0091c9}
-    .warn-note{background:rgba(255,176,32,.09);
-      border:1px solid rgba(255,176,32,.32);border-radius:16px;
-      padding:14px 16px;font-size:14px;line-height:1.5;color:#f3ddae}
-    .error{background:rgba(239,68,68,.13);border:1px solid #ef4444;
-      color:#fecaca;border-radius:14px;padding:12px 14px;margin-bottom:14px}
-    .overlay{position:fixed;inset:0;background:rgba(3,8,20,.68);
+    .field input:focus{outline:none;border-color:#4A7D8F}
+    .warn-note{background:rgba(251,191,36,.07);
+      border:1px solid rgba(251,191,36,.35);border-radius:16px;
+      padding:14px 16px;font-size:14px;line-height:1.5;color:#FDE68A}
+    .error{background:rgba(248,113,113,.14);
+      border:1px solid rgba(248,113,113,.35);
+      color:#FCA5A5;border-radius:14px;padding:12px 14px;margin-bottom:14px}
+    .overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);
       display:flex;align-items:flex-end;z-index:30}
     .sheet{width:100%;max-width:760px;margin:0 auto;
-      background:linear-gradient(180deg,#12264a,#0c1c3a);
-      border-top:1px solid rgba(140,180,255,.35);
-      border-radius:26px 26px 0 0;padding:12px 20px 24px;
+      background:#1B1C1E;
+      border-top:1px solid rgba(255,255,255,.09);
+      border-radius:18px 18px 0 0;padding:12px 20px 24px;
       box-shadow:0 -24px 60px rgba(0,0,0,.55)}
     .grab{width:44px;height:5px;border-radius:99px;
       background:rgba(255,255,255,.28);margin:2px auto 16px}
     .danger-ico{width:56px;height:56px;border-radius:18px;
-      background:rgba(255,90,90,.14);
-      border:1px solid rgba(255,90,90,.4);color:#ff8a8a;
+      background:rgba(248,113,113,.14);
+      border:1px solid rgba(248,113,113,.35);color:#FCA5A5;
       display:flex;align-items:center;justify-content:center;
       margin-bottom:13px}
     .sheet h2{margin:0 0 8px;font-size:20px}
-    .sheet p{margin:0 0 18px;color:#b9cbe8;font-size:14.5px;
+    .sheet p{margin:0 0 18px;color:#A8ADB3;font-size:14.5px;
       line-height:1.55}
     .sheet p b{color:#fff}
     .toast{position:fixed;left:50%;bottom:24px;
       transform:translateX(-50%);display:flex;align-items:center;
-      gap:9px;background:rgba(10,30,58,.97);
-      border:1px solid rgba(52,211,153,.5);color:#eafff3;
-      padding:13px 18px;border-radius:16px;font-weight:600;
+      gap:9px;background:#F5F5F5;
+      color:#111;
+      padding:13px 18px;border-radius:999px;font-weight:700;
       max-width:92vw;text-align:center;z-index:40;
       box-shadow:0 18px 44px rgba(0,0,0,.55)}
     @media(max-width:560px){
@@ -929,6 +914,6 @@ class HabixConfirmPanel extends HTMLElement {
     }`;
   }
 }
-const PANEL_TAG = "habix-confirm-panel-0-1-4";
+const PANEL_TAG = "habix-confirm-panel-0-1-5";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, HabixConfirmPanel);

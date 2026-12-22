@@ -75,18 +75,23 @@ public class MainActivity extends Activity {
             "https://raw.githubusercontent.com/LiuckHomeLab/"
             + "ha-habix-confirm/main/app-version.json";
 
-    // Palette Habix: navy, gradiente ciano -> viola, accento ambra.
-    private static final int BG_TOP = Color.parseColor("#0A1220");
-    private static final int BG_BOTTOM = Color.parseColor("#161233");
-    private static final int CARD = Color.parseColor("#141E2E");
-    private static final int CARD_INNER = Color.parseColor("#0E1622");
-    private static final int BORDER = Color.parseColor("#26364A");
-    private static final int TEXT = Color.parseColor("#F4F6F8");
-    private static final int MUTED = Color.parseColor("#9FB3C8");
-    private static final int AMBER = Color.parseColor("#F5B301");
-    private static final int CYAN = Color.parseColor("#0091C9");
-    private static final int VIOLET = Color.parseColor("#673AB7");
-    private static final int GREEN = Color.parseColor("#22C55E");
+    // Design system Habix: base neutra Home, gradiente sobrio
+    // petrolio -> blu -> viola solo su pulsante primario (e logo).
+    // Ambra solo per gli stati di attenzione.
+    private static final int BG = Color.parseColor("#101112");
+    private static final int CARD = Color.parseColor("#1B1C1E");
+    private static final int TILE = Color.parseColor("#232527");
+    private static final int INPUT = Color.parseColor("#141516");
+    private static final int BORDER = Color.parseColor("#17FFFFFF");
+    private static final int TEXT = Color.parseColor("#F5F5F5");
+    private static final int MUTED = Color.parseColor("#A8ADB3");
+    private static final int FAINT = Color.parseColor("#7D838A");
+    private static final int WARN = Color.parseColor("#FBBF24");
+    private static final int INFO = Color.parseColor("#6FA8BB");
+    private static final int GRAD_PETROL = Color.parseColor("#1F4E5F");
+    private static final int GRAD_BLUE = Color.parseColor("#2F4F74");
+    private static final int GRAD_VIOLET = Color.parseColor("#4B3F6E");
+    private static final int GREEN = Color.parseColor("#34D399");
     private static final int RED = Color.parseColor("#F87171");
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -161,8 +166,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        getWindow().setStatusBarColor(BG_TOP);
-        getWindow().setNavigationBarColor(BG_BOTTOM);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
         buildUi();
         handleIntent(getIntent());
         refreshStatus();
@@ -228,8 +233,8 @@ public class MainActivity extends Activity {
 
     private GradientDrawable gradient(int radiusDp) {
         GradientDrawable d = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{CYAN, VIOLET});
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{GRAD_PETROL, GRAD_BLUE, GRAD_VIOLET});
         d.setCornerRadius(dp(radiusDp));
         return d;
     }
@@ -248,7 +253,7 @@ public class MainActivity extends Activity {
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(rounded(CARD, 20, BORDER));
+        c.setBackground(rounded(CARD, 18, BORDER));
         c.setPadding(dp(18), dp(16), dp(18), dp(16));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -269,9 +274,9 @@ public class MainActivity extends Activity {
         e.setHint(hint);
         e.setText(value == null ? "" : value);
         e.setTextColor(TEXT);
-        e.setHintTextColor(Color.parseColor("#5F748C"));
+        e.setHintTextColor(FAINT);
         e.setTextSize(16);
-        e.setBackground(rounded(CARD_INNER, 14, BORDER));
+        e.setBackground(rounded(INPUT, 12, BORDER));
         e.setPadding(dp(16), dp(14), dp(16), dp(14));
         e.setSingleLine(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -299,7 +304,7 @@ public class MainActivity extends Activity {
         b.setTextSize(16);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setTextColor(Color.WHITE);
-        b.setBackground(gradient(16));
+        b.setBackground(gradient(14));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
         lp.setMargins(0, dp(16), 0, 0);
@@ -313,7 +318,7 @@ public class MainActivity extends Activity {
         b.setAllCaps(false);
         b.setTextSize(15);
         b.setTextColor(fg);
-        b.setBackground(rounded(Color.TRANSPARENT, 16, BORDER));
+        b.setBackground(rounded(TILE, 14, BORDER));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
         lp.setMargins(0, dp(10), 0, 0);
@@ -352,9 +357,8 @@ public class MainActivity extends Activity {
         titles.addView(text("Conferma con impronta per Home Assistant",
                 14, MUTED, false));
         header.addView(titles);
-        TextView versionChip = text("v" + appVersionName(), 13, AMBER, true);
-        versionChip.setBackground(rounded(
-                Color.parseColor("#2A2105"), 999, Color.parseColor("#4A3A08")));
+        TextView versionChip = text("v" + appVersionName(), 13, MUTED, true);
+        versionChip.setBackground(rounded(TILE, 999, BORDER));
         versionChip.setPadding(dp(12), dp(6), dp(12), dp(6));
         header.addView(versionChip);
         root.addView(header);
@@ -383,7 +387,7 @@ public class MainActivity extends Activity {
         root.addView(statusCard);
 
         // Messaggi transitori (esiti, errori)
-        messageView = text("", 14, AMBER, false);
+        messageView = text("", 14, WARN, false);
         LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -399,8 +403,7 @@ public class MainActivity extends Activity {
         chHeader.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout iconTile = new LinearLayout(this);
         iconTile.setGravity(Gravity.CENTER);
-        iconTile.setBackground(rounded(
-                Color.parseColor("#0D2F42"), 14, Color.parseColor("#155E7A")));
+        iconTile.setBackground(rounded(TILE, 14, BORDER));
         iconTile.setLayoutParams(
                 new LinearLayout.LayoutParams(dp(46), dp(46)));
         ImageView finger = new ImageView(this);
@@ -436,7 +439,7 @@ public class MainActivity extends Activity {
         challengeCard.addView(challengeDesc);
 
         actionChip = text("", 12, MUTED, false);
-        actionChip.setBackground(rounded(CARD_INNER, 999, BORDER));
+        actionChip.setBackground(rounded(TILE, 999, BORDER));
         actionChip.setPadding(dp(12), dp(5), dp(12), dp(5));
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -505,7 +508,7 @@ public class MainActivity extends Activity {
         pairingLabel.setLayoutParams(new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         pairingHeader.addView(pairingLabel);
-        pairingToggle = text("", 14, CYAN, true);
+        pairingToggle = text("", 14, INFO, true);
         pairingHeader.addView(pairingToggle);
         pairingHeader.setOnClickListener(v -> setPairingExpanded(
                 pairingBody.getVisibility() != View.VISIBLE));
@@ -545,7 +548,7 @@ public class MainActivity extends Activity {
 
         TextView footer = text("Habix Confirm " + appVersionName()
                 + " · APK diretto Habix, aggiornamenti verificati per firma",
-                12, Color.parseColor("#5F748C"), false);
+                12, FAINT, false);
         footer.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams ftLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -555,10 +558,7 @@ public class MainActivity extends Activity {
         root.addView(footer);
 
         ScrollView scroll = new ScrollView(this);
-        GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{BG_TOP, BG_BOTTOM});
-        scroll.setBackground(bg);
+        scroll.setBackgroundColor(BG);
         scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
@@ -610,7 +610,7 @@ public class MainActivity extends Activity {
                 statusSub.setText(prefs.getString("device_name", "Telefono")
                         + " · " + haHost());
             } else {
-                statusDot.setBackground(rounded(AMBER, 999, 0));
+                statusDot.setBackground(rounded(WARN, 999, 0));
                 statusTitle.setText("Non abbinato");
                 statusSub.setText(
                         "Genera un codice in Home Assistant e abbina qui sotto.");
@@ -1130,13 +1130,11 @@ public class MainActivity extends Activity {
             updateButton.setEnabled(buttonEnabled);
             updateButton.setAlpha(buttonEnabled ? 1f : 0.45f);
             if (availableUpdate != null) {
-                updateButton.setBackground(rounded(
-                        Color.parseColor("#2A2105"), 16, AMBER));
-                updateButton.setTextColor(AMBER);
+                updateButton.setBackground(rounded(TILE, 14, WARN));
+                updateButton.setTextColor(WARN);
                 updateButton.setTypeface(Typeface.DEFAULT_BOLD);
             } else {
-                updateButton.setBackground(
-                        rounded(Color.TRANSPARENT, 16, BORDER));
+                updateButton.setBackground(rounded(TILE, 14, BORDER));
                 updateButton.setTextColor(TEXT);
                 updateButton.setTypeface(Typeface.DEFAULT);
             }
