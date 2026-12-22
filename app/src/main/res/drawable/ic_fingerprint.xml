@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Impronta stilizzata per la card richiesta. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <path android:strokeColor="#4CC3E8" android:strokeWidth="3"
+        android:fillColor="#00000000" android:strokeLineCap="round"
+        android:pathData="M11,38 V25 a13,13 0 0 1 26,0 v7"/>
+    <path android:strokeColor="#A78BFA" android:strokeWidth="3"
+        android:fillColor="#00000000" android:strokeLineCap="round"
+        android:pathData="M17.5,42 V27 a6.5,6.5 0 0 1 13,0 v10"/>
+    <path android:strokeColor="#F5B301" android:strokeWidth="3"
+        android:fillColor="#00000000" android:strokeLineCap="round"
+        android:pathData="M24,30 v12"/>
+</vector>

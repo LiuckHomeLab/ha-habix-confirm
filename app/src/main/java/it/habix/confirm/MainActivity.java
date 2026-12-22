@@ -1,9 +1,15 @@
 package it.habix.confirm;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.hardware.biometrics.BiometricPrompt;
 import android.net.Uri;
 import android.os.Build;
@@ -11,12 +17,15 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -25,6 +34,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -33,6 +45,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
+import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
@@ -45,17 +58,36 @@ import java.util.concurrent.Executor;
  * La chiave privata nasce nell'Android Keystore, richiede autenticazione
  * biometrica forte a ogni firma e non lascia mai il telefono. HA verifica
  * la firma della sfida monouso con la chiave pubblica registrata.
+ *
+ * Aggiornamenti: distribuzione APK diretto (niente Play Store). L'app
+ * controlla app-version.json nel repo GitHub Habix, scarica l'APK,
+ * ne verifica SHA-256, pacchetto, versione e firma (deve coincidere
+ * con quella dell'app installata) e avvia l'installer di sistema:
+ * la conferma finale resta sempre all'utente sul telefono.
  */
 public class MainActivity extends Activity {
 
     private static final String KEY_ALIAS = "habix_confirm";
     private static final String PREFS = "habix_confirm";
-    private static final int BG = Color.parseColor("#0B0F14");
-    private static final int CARD = Color.parseColor("#141D28");
+    private static final String ACTION_INSTALL_RESULT =
+            "it.habix.confirm.INSTALL_RESULT";
+    private static final String UPDATE_INFO_URL =
+            "https://raw.githubusercontent.com/LiuckHomeLab/"
+            + "ha-habix-confirm/main/app-version.json";
+
+    // Palette Habix: navy, gradiente ciano -> viola, accento ambra.
+    private static final int BG_TOP = Color.parseColor("#0A1220");
+    private static final int BG_BOTTOM = Color.parseColor("#161233");
+    private static final int CARD = Color.parseColor("#141E2E");
+    private static final int CARD_INNER = Color.parseColor("#0E1622");
+    private static final int BORDER = Color.parseColor("#26364A");
     private static final int TEXT = Color.parseColor("#F4F6F8");
     private static final int MUTED = Color.parseColor("#9FB3C8");
     private static final int AMBER = Color.parseColor("#F5B301");
     private static final int CYAN = Color.parseColor("#0091C9");
+    private static final int VIOLET = Color.parseColor("#673AB7");
+    private static final int GREEN = Color.parseColor("#22C55E");
+    private static final int RED = Color.parseColor("#F87171");
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
@@ -63,10 +95,19 @@ public class MainActivity extends Activity {
     private EditText urlField;
     private EditText codeField;
     private EditText nameField;
-    private TextView statusView;
-    private TextView challengeView;
+    private TextView statusTitle;
+    private TextView statusSub;
+    private View statusDot;
+    private TextView messageView;
+    private TextView challengeTitle;
+    private TextView challengeDesc;
+    private TextView actionChip;
     private Button confirmButton;
     private Button rejectButton;
+    private LinearLayout pairingBody;
+    private TextView pairingToggle;
+    private TextView updateStatus;
+    private Button updateButton;
 
     private JSONObject currentChallenge;
     private boolean resumed;
@@ -77,6 +118,12 @@ public class MainActivity extends Activity {
      *  chiude da sola e si torna all'app chiamante. */
     private boolean returnToCaller;
     private String autoPromptedChallengeId;
+
+    // Aggiornamenti
+    private boolean updateCheckInFlight;
+    private boolean updateDownloadInFlight;
+    private JSONObject availableUpdate;
+    private File pendingInstallApk;
 
     /** Mentre l'app è in primo piano ricontrolla le richieste da sola:
      *  niente chiudi/riapri per vedere una richiesta appena arrivata. */
@@ -95,9 +142,16 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        getWindow().setStatusBarColor(BG_TOP);
+        getWindow().setNavigationBarColor(BG_BOTTOM);
         buildUi();
         handleIntent(getIntent());
         refreshStatus();
+        // Controllo aggiornamenti solo all'apertura manuale: dal deep
+        // link di una sfida non deve mai ritardare l'impronta.
+        if (!returnToCaller) {
+            checkForUpdates(false);
+        }
     }
 
     @Override
@@ -110,6 +164,14 @@ public class MainActivity extends Activity {
         fetchPending(true, true);
         main.removeCallbacks(pollRunnable);
         main.postDelayed(pollRunnable, 3000);
+        // Ritorno dalle impostazioni "installa app sconosciute":
+        // riprendi l'installazione dell'aggiornamento già scaricato.
+        if (pendingInstallApk != null
+                && getPackageManager().canRequestPackageInstalls()) {
+            File apk = pendingInstallApk;
+            pendingInstallApk = null;
+            installApk(apk);
+        }
     }
 
     @Override
@@ -124,20 +186,62 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleIntent(intent);
-        fetchPending(true, false);
+        if (!ACTION_INSTALL_RESULT.equals(intent.getAction())) {
+            fetchPending(true, false);
+        }
     }
 
     // ---------------------------------------------------------------- UI
 
-    private TextView label(String text, int size, int color, boolean bold) {
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable rounded(int bg, int radiusDp, int strokeColor) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(bg);
+        d.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) {
+            d.setStroke(Math.max(1, dp(1)), strokeColor);
+        }
+        return d;
+    }
+
+    private GradientDrawable gradient(int radiusDp) {
+        GradientDrawable d = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{CYAN, VIOLET});
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private TextView text(String value, int sizeSp, int color, boolean bold) {
         TextView v = new TextView(this);
-        v.setText(text);
-        v.setTextSize(size);
+        v.setText(value);
+        v.setTextSize(sizeSp);
         v.setTextColor(color);
         if (bold) {
-            v.setTypeface(v.getTypeface(), android.graphics.Typeface.BOLD);
+            v.setTypeface(Typeface.DEFAULT_BOLD);
         }
-        v.setPadding(0, 18, 0, 6);
+        return v;
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(rounded(CARD, 20, BORDER));
+        c.setPadding(dp(18), dp(16), dp(18), dp(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(14), 0, 0);
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    private TextView sectionLabel(String value) {
+        TextView v = text(value.toUpperCase(), 12, MUTED, true);
+        v.setLetterSpacing(0.12f);
         return v;
     }
 
@@ -146,95 +250,313 @@ public class MainActivity extends Activity {
         e.setHint(hint);
         e.setText(value == null ? "" : value);
         e.setTextColor(TEXT);
-        e.setHintTextColor(MUTED);
-        e.setBackgroundColor(CARD);
-        e.setPadding(28, 24, 28, 24);
+        e.setHintTextColor(Color.parseColor("#5F748C"));
+        e.setTextSize(16);
+        e.setBackground(rounded(CARD_INNER, 14, BORDER));
+        e.setPadding(dp(16), dp(14), dp(16), dp(14));
         e.setSingleLine(true);
-        return e;
-    }
-
-    private Button button(String text, int bg, int fg) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(fg);
-        b.setBackgroundColor(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 14, 0, 0);
+        lp.setMargins(0, dp(8), 0, 0);
+        e.setLayoutParams(lp);
+        return e;
+    }
+
+    private TextView fieldLabel(String value) {
+        TextView v = text(value, 13, MUTED, false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(14), 0, 0);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private Button primaryButton(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(16);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(Color.WHITE);
+        b.setBackground(gradient(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
+        lp.setMargins(0, dp(16), 0, 0);
         b.setLayoutParams(lp);
-        b.setPadding(0, 26, 0, 26);
+        return b;
+    }
+
+    private Button ghostButton(String label, int fg) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(15);
+        b.setTextColor(fg);
+        b.setBackground(rounded(Color.TRANSPARENT, 16, BORDER));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        lp.setMargins(0, dp(10), 0, 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private Button smallGhostButton(String label) {
+        Button b = ghostButton(label, TEXT);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, dp(48), 1f);
+        b.setLayoutParams(lp);
         return b;
     }
 
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
-        root.setPadding(44, 44, 44, 44);
+        root.setPadding(dp(20), dp(24), dp(20), dp(28));
 
-        root.addView(label("Habix Confirm", 28, TEXT, true));
-        root.addView(label("Conferma con impronta per Home Assistant", 15, MUTED, false));
+        // --- Testata: logo, titolo, versione
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_launcher);
+        logo.setLayoutParams(new LinearLayout.LayoutParams(dp(54), dp(54)));
+        header.addView(logo);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams titlesLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        titlesLp.setMargins(dp(14), 0, 0, 0);
+        titles.setLayoutParams(titlesLp);
+        titles.addView(text("Habix Confirm", 24, TEXT, true));
+        titles.addView(text("Conferma con impronta per Home Assistant",
+                14, MUTED, false));
+        header.addView(titles);
+        TextView versionChip = text("v" + appVersionName(), 13, AMBER, true);
+        versionChip.setBackground(rounded(
+                Color.parseColor("#2A2105"), 999, Color.parseColor("#4A3A08")));
+        versionChip.setPadding(dp(12), dp(6), dp(12), dp(6));
+        header.addView(versionChip);
+        root.addView(header);
 
-        statusView = label("", 15, AMBER, false);
-        root.addView(statusView);
+        // --- Stato abbinamento
+        LinearLayout statusCard = card();
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusDot = new View(this);
+        statusDot.setLayoutParams(
+                new LinearLayout.LayoutParams(dp(12), dp(12)));
+        statusRow.addView(statusDot);
+        LinearLayout statusTexts = new LinearLayout(this);
+        statusTexts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        stLp.setMargins(dp(12), 0, 0, 0);
+        statusTexts.setLayoutParams(stLp);
+        statusTitle = text("", 17, TEXT, true);
+        statusSub = text("", 14, MUTED, false);
+        statusTexts.addView(statusTitle);
+        statusTexts.addView(statusSub);
+        statusRow.addView(statusTexts);
+        statusCard.addView(statusRow);
+        root.addView(statusCard);
 
-        root.addView(label("Richiesta da confermare", 18, TEXT, true));
-        challengeView = label("Nessuna richiesta in attesa.", 16, MUTED, false);
-        challengeView.setBackgroundColor(CARD);
-        challengeView.setPadding(28, 28, 28, 28);
-        root.addView(challengeView);
+        // Messaggi transitori (esiti, errori)
+        messageView = text("", 14, AMBER, false);
+        LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        msgLp.setMargins(dp(4), dp(12), dp(4), 0);
+        messageView.setLayoutParams(msgLp);
+        messageView.setVisibility(View.GONE);
+        root.addView(messageView);
 
-        confirmButton = button("Conferma con impronta", AMBER, Color.BLACK);
+        // --- Richiesta da confermare
+        LinearLayout challengeCard = card();
+        LinearLayout chHeader = new LinearLayout(this);
+        chHeader.setOrientation(LinearLayout.HORIZONTAL);
+        chHeader.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout iconTile = new LinearLayout(this);
+        iconTile.setGravity(Gravity.CENTER);
+        iconTile.setBackground(rounded(
+                Color.parseColor("#0D2F42"), 14, Color.parseColor("#155E7A")));
+        iconTile.setLayoutParams(
+                new LinearLayout.LayoutParams(dp(46), dp(46)));
+        ImageView finger = new ImageView(this);
+        finger.setImageResource(R.drawable.ic_fingerprint);
+        finger.setLayoutParams(new LinearLayout.LayoutParams(dp(30), dp(30)));
+        iconTile.addView(finger);
+        chHeader.addView(iconTile);
+        TextView chLabel = sectionLabel("Richiesta da confermare");
+        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        chLp.setMargins(dp(12), 0, 0, 0);
+        chLabel.setLayoutParams(chLp);
+        chHeader.addView(chLabel);
+        challengeCard.addView(chHeader);
+
+        challengeTitle = text("Nessuna richiesta in attesa.", 19, TEXT, true);
+        LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        ctLp.setMargins(0, dp(14), 0, 0);
+        challengeTitle.setLayoutParams(ctLp);
+        challengeCard.addView(challengeTitle);
+
+        challengeDesc = text(
+                "Quando Home Assistant chiede una conferma, arriva qui "
+                + "e il prompt impronta si apre da solo.", 15, MUTED, false);
+        LinearLayout.LayoutParams cdLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        cdLp.setMargins(0, dp(6), 0, 0);
+        challengeDesc.setLayoutParams(cdLp);
+        challengeCard.addView(challengeDesc);
+
+        actionChip = text("", 12, MUTED, false);
+        actionChip.setBackground(rounded(CARD_INNER, 999, BORDER));
+        actionChip.setPadding(dp(12), dp(5), dp(12), dp(5));
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        chipLp.setMargins(0, dp(12), 0, 0);
+        actionChip.setLayoutParams(chipLp);
+        actionChip.setVisibility(View.GONE);
+        challengeCard.addView(actionChip);
+
+        confirmButton = primaryButton("Conferma con impronta");
         confirmButton.setOnClickListener(v -> confirmCurrent());
-        root.addView(confirmButton);
+        challengeCard.addView(confirmButton);
 
-        rejectButton = button("Rifiuta", CARD, TEXT);
+        rejectButton = ghostButton("Rifiuta", RED);
         rejectButton.setOnClickListener(v -> rejectCurrent());
-        root.addView(rejectButton);
+        challengeCard.addView(rejectButton);
+        root.addView(challengeCard);
 
-        Button refresh = button("Controlla richieste", CYAN, Color.WHITE);
+        // --- Azioni rapide
+        LinearLayout actionsRow = new LinearLayout(this);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        arLp.setMargins(0, dp(14), 0, 0);
+        actionsRow.setLayoutParams(arLp);
+        Button refresh = smallGhostButton("Controlla richieste");
         refresh.setOnClickListener(v -> fetchPending(true, false));
-        root.addView(refresh);
+        actionsRow.addView(refresh);
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(dp(12), 1));
+        actionsRow.addView(spacer);
+        Button test = smallGhostButton("Prova impronta");
+        test.setOnClickListener(v -> localTest());
+        actionsRow.addView(test);
+        root.addView(actionsRow);
 
-        root.addView(label("Abbinamento", 18, TEXT, true));
-        urlField = field("URL Home Assistant (https://…)",
-                prefs.getString("ha_url", ""));
-        root.addView(urlField);
+        // --- Aggiornamenti
+        LinearLayout updateCard = card();
+        updateCard.addView(sectionLabel("Aggiornamenti"));
+        updateStatus = text("Versione installata " + appVersionName()
+                + ". Controllo automatico all'apertura.", 15, MUTED, false);
+        LinearLayout.LayoutParams usLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        usLp.setMargins(0, dp(10), 0, 0);
+        updateStatus.setLayoutParams(usLp);
+        updateCard.addView(updateStatus);
+        updateButton = ghostButton("Controlla aggiornamenti", TEXT);
+        updateButton.setOnClickListener(v -> {
+            if (availableUpdate != null) {
+                downloadAndInstallUpdate();
+            } else {
+                checkForUpdates(true);
+            }
+        });
+        updateCard.addView(updateButton);
+        root.addView(updateCard);
+
+        // --- Abbinamento (collassato se già abbinato)
+        LinearLayout pairingCard = card();
+        LinearLayout pairingHeader = new LinearLayout(this);
+        pairingHeader.setOrientation(LinearLayout.HORIZONTAL);
+        pairingHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView pairingLabel = sectionLabel("Abbinamento");
+        pairingLabel.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        pairingHeader.addView(pairingLabel);
+        pairingToggle = text("", 14, CYAN, true);
+        pairingHeader.addView(pairingToggle);
+        pairingHeader.setOnClickListener(v -> setPairingExpanded(
+                pairingBody.getVisibility() != View.VISIBLE));
+        pairingCard.addView(pairingHeader);
+
+        pairingBody = new LinearLayout(this);
+        pairingBody.setOrientation(LinearLayout.VERTICAL);
+        pairingBody.addView(fieldLabel("URL Home Assistant"));
+        urlField = field("https://…", prefs.getString("ha_url", ""));
+        pairingBody.addView(urlField);
+        pairingBody.addView(fieldLabel("Nome telefono"));
         nameField = field("Nome dispositivo",
                 prefs.getString("device_name", Build.MODEL));
-        root.addView(nameField);
-        codeField = field("Codice di abbinamento", "");
-        root.addView(codeField);
-
-        Button pair = button("Abbina questo telefono", CYAN, Color.WHITE);
+        pairingBody.addView(nameField);
+        pairingBody.addView(fieldLabel("Codice di abbinamento"));
+        codeField = field("Codice monouso da Home Assistant", "");
+        pairingBody.addView(codeField);
+        Button pair = primaryButton("Abbina questo telefono");
         pair.setOnClickListener(v -> pair());
-        root.addView(pair);
+        pairingBody.addView(pair);
+        pairingCard.addView(pairingBody);
+        root.addView(pairingCard);
+        setPairingExpanded(!isPaired());
 
-        Button test = button("Prova impronta (test locale)", CARD, TEXT);
-        test.setOnClickListener(v -> localTest());
-        root.addView(test);
-
-        Button unpair = button("Scollega dispositivo", CARD, MUTED);
+        // --- Scollega + piè di pagina
+        Button unpair = ghostButton("Scollega dispositivo", RED);
         unpair.setOnClickListener(v -> {
             prefs.edit().clear().apply();
             deleteKey();
             currentChallenge = null;
             refreshStatus();
             showChallenge(null);
+            setPairingExpanded(true);
             toast("Dispositivo scollegato. Revoca anche in Home Assistant.");
         });
         root.addView(unpair);
 
+        TextView footer = text("Habix Confirm " + appVersionName()
+                + " · APK diretto Habix, aggiornamenti verificati per firma",
+                12, Color.parseColor("#5F748C"), false);
+        footer.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams ftLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        ftLp.setMargins(0, dp(20), 0, 0);
+        footer.setLayoutParams(ftLp);
+        root.addView(footer);
+
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{BG_TOP, BG_BOTTOM});
+        scroll.setBackground(bg);
+        scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
         showChallenge(null);
     }
 
+    private void setPairingExpanded(boolean expanded) {
+        pairingBody.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        pairingToggle.setText(expanded ? "Nascondi" : "Mostra");
+    }
+
     private void toast(String msg) {
-        main.post(() -> statusView.setText(msg));
+        main.post(() -> {
+            messageView.setText(msg);
+            messageView.setVisibility(
+                    msg == null || msg.isEmpty() ? View.GONE : View.VISIBLE);
+        });
     }
 
     private boolean isPaired() {
@@ -242,36 +564,69 @@ public class MainActivity extends Activity {
                 && prefs.getString("ha_url", null) != null;
     }
 
-    private void refreshStatus() {
-        if (isPaired()) {
-            statusView.setText("Abbinato come "
-                    + prefs.getString("device_name", "telefono")
-                    + " a " + prefs.getString("ha_url", ""));
-        } else {
-            statusView.setText("Non abbinato: genera un codice in Home Assistant.");
+    private String haHost() {
+        String url = prefs.getString("ha_url", "");
+        try {
+            String host = Uri.parse(url).getHost();
+            return host == null ? url : host;
+        } catch (Exception e) {
+            return url;
         }
+    }
+
+    private void refreshStatus() {
+        main.post(() -> {
+            if (isPaired()) {
+                statusDot.setBackground(rounded(GREEN, 999, 0));
+                statusTitle.setText("Telefono abbinato");
+                statusSub.setText(prefs.getString("device_name", "Telefono")
+                        + " · " + haHost());
+            } else {
+                statusDot.setBackground(rounded(AMBER, 999, 0));
+                statusTitle.setText("Non abbinato");
+                statusSub.setText(
+                        "Genera un codice in Home Assistant e abbina qui sotto.");
+            }
+        });
     }
 
     private void showChallenge(JSONObject ch) {
         currentChallenge = ch;
         main.post(() -> {
             if (ch == null) {
-                challengeView.setText("Nessuna richiesta in attesa.");
+                challengeTitle.setText("Nessuna richiesta in attesa.");
+                challengeDesc.setText(
+                        "Quando Home Assistant chiede una conferma, arriva "
+                        + "qui e il prompt impronta si apre da solo.");
+                actionChip.setVisibility(View.GONE);
                 confirmButton.setEnabled(false);
+                confirmButton.setAlpha(0.45f);
                 rejectButton.setEnabled(false);
+                rejectButton.setAlpha(0.45f);
             } else {
-                challengeView.setText(
-                        ch.optString("title", "Conferma richiesta")
-                        + "\n\n" + ch.optString("description", "")
-                        + "\n\nAzione: " + ch.optString("action_id", ""));
+                challengeTitle.setText(
+                        ch.optString("title", "Conferma richiesta"));
+                String desc = ch.optString("description", "");
+                challengeDesc.setText(desc.isEmpty()
+                        ? "Conferma con l'impronta per approvare." : desc);
+                String action = ch.optString("action_id", "");
+                actionChip.setText(action);
+                actionChip.setVisibility(
+                        action.isEmpty() ? View.GONE : View.VISIBLE);
                 confirmButton.setEnabled(true);
+                confirmButton.setAlpha(1f);
                 rejectButton.setEnabled(true);
+                rejectButton.setAlpha(1f);
             }
         });
     }
 
     private void handleIntent(Intent intent) {
         if (intent == null) {
+            return;
+        }
+        if (ACTION_INSTALL_RESULT.equals(intent.getAction())) {
+            handleInstallResult(intent);
             return;
         }
         Uri data = intent.getData();
@@ -470,7 +825,10 @@ public class MainActivity extends Activity {
                         .putString("device_token", res.getString("device_token"))
                         .apply();
                 codeField.post(() -> codeField.setText(""));
-                main.post(this::refreshStatus);
+                main.post(() -> {
+                    refreshStatus();
+                    setPairingExpanded(false);
+                });
                 toast("Telefono abbinato. Ora puoi confermare con l'impronta.");
                 fetchPending(true, true);
             } catch (Exception e) {
@@ -657,5 +1015,365 @@ public class MainActivity extends Activity {
                         toast(message);
                     }
                 });
+    }
+
+    // --------------------------------------------------------- Aggiornamenti
+
+    private String appVersionName() {
+        try {
+            return getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    private long appVersionCode() {
+        try {
+            return getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).getLongVersionCode();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private void setUpdateUi(String status, String buttonLabel,
+                             boolean buttonEnabled) {
+        main.post(() -> {
+            updateStatus.setText(status);
+            updateButton.setText(buttonLabel);
+            updateButton.setEnabled(buttonEnabled);
+            updateButton.setAlpha(buttonEnabled ? 1f : 0.45f);
+            if (availableUpdate != null) {
+                updateButton.setBackground(rounded(
+                        Color.parseColor("#2A2105"), 16, AMBER));
+                updateButton.setTextColor(AMBER);
+                updateButton.setTypeface(Typeface.DEFAULT_BOLD);
+            } else {
+                updateButton.setBackground(
+                        rounded(Color.TRANSPARENT, 16, BORDER));
+                updateButton.setTextColor(TEXT);
+                updateButton.setTypeface(Typeface.DEFAULT);
+            }
+        });
+    }
+
+    /** Legge app-version.json dal repo GitHub Habix (canale APK diretto). */
+    private void checkForUpdates(boolean manual) {
+        synchronized (this) {
+            if (updateCheckInFlight || updateDownloadInFlight) {
+                return;
+            }
+            updateCheckInFlight = true;
+        }
+        if (manual) {
+            setUpdateUi("Controllo aggiornamenti…",
+                    "Controlla aggiornamenti", false);
+        }
+        inBackground(() -> {
+            try {
+                // Query anti-cache: raw.githubusercontent ha CDN ~5 minuti.
+                String body = httpGetText(UPDATE_INFO_URL
+                        + "?t=" + System.currentTimeMillis());
+                JSONObject info = new JSONObject(body);
+                long remoteCode = info.optLong("version_code", 0);
+                String remoteName = info.optString("version_name", "");
+                if (remoteCode > appVersionCode()
+                        && !info.optString("apk_url", "").isEmpty()
+                        && !info.optString("sha256", "").isEmpty()) {
+                    availableUpdate = info;
+                    String notes = info.optString("notes", "");
+                    setUpdateUi("Aggiornamento disponibile: "
+                            + remoteName + " (installata "
+                            + appVersionName() + ")."
+                            + (notes.isEmpty() ? "" : "\n" + notes),
+                            "Aggiorna a " + remoteName, true);
+                    if (manual) {
+                        toast("Aggiornamento " + remoteName + " disponibile.");
+                    }
+                } else {
+                    availableUpdate = null;
+                    setUpdateUi("Sei aggiornato: versione "
+                            + appVersionName() + ".",
+                            "Controlla aggiornamenti", true);
+                    if (manual) {
+                        toast("Nessun aggiornamento: sei alla "
+                                + appVersionName() + ".");
+                    }
+                }
+            } catch (Exception e) {
+                setUpdateUi("Controllo aggiornamenti non riuscito. "
+                        + "Versione installata " + appVersionName() + ".",
+                        "Controlla aggiornamenti", true);
+                if (manual) {
+                    toast("Controllo aggiornamenti fallito: "
+                            + e.getMessage());
+                }
+            } finally {
+                synchronized (this) {
+                    updateCheckInFlight = false;
+                }
+            }
+        });
+    }
+
+    private String httpGetText(String urlText) throws Exception {
+        HttpURLConnection conn = openFollowingRedirects(urlText);
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) {
+            throw new Exception("GitHub ha risposto " + code);
+        }
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                conn.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                sb.append(line);
+            }
+        }
+        return sb.toString();
+    }
+
+    private HttpURLConnection openFollowingRedirects(String urlText)
+            throws Exception {
+        String current = urlText;
+        for (int hop = 0; hop < 6; hop++) {
+            HttpURLConnection conn =
+                    (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", "HabixConfirm/"
+                    + appVersionName());
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303
+                    || code == 307 || code == 308) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (location == null) {
+                    throw new Exception("Redirect senza destinazione");
+                }
+                current = new URL(new URL(current), location).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new Exception("Troppi redirect");
+    }
+
+    /** Scarica l'APK, lo verifica e avvia l'installer di sistema. */
+    private void downloadAndInstallUpdate() {
+        JSONObject info = availableUpdate;
+        if (info == null) {
+            checkForUpdates(true);
+            return;
+        }
+        synchronized (this) {
+            if (updateDownloadInFlight) {
+                return;
+            }
+            updateDownloadInFlight = true;
+        }
+        String remoteName = info.optString("version_name", "");
+        setUpdateUi("Scarico aggiornamento " + remoteName + "…",
+                "Download in corso…", false);
+        inBackground(() -> {
+            try {
+                File dir = new File(getCacheDir(), "updates");
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw new Exception("Cartella download non creata");
+                }
+                File apk = new File(dir, "habix-confirm-"
+                        + remoteName + ".apk");
+                HttpURLConnection conn = openFollowingRedirects(
+                        info.getString("apk_url"));
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    throw new Exception("Download fallito: HTTP " + code);
+                }
+                long total = conn.getContentLengthLong();
+                long done = 0;
+                int lastPercent = -1;
+                try (InputStream in = conn.getInputStream();
+                     OutputStream out = new FileOutputStream(apk)) {
+                    byte[] buffer = new byte[16384];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                        done += read;
+                        if (total > 0) {
+                            int percent = (int) (done * 100 / total);
+                            if (percent != lastPercent) {
+                                lastPercent = percent;
+                                setUpdateUi("Scarico aggiornamento "
+                                        + remoteName + "… " + percent + "%",
+                                        "Download in corso…", false);
+                            }
+                        }
+                    }
+                }
+                verifyUpdateApk(apk, info);
+                setUpdateUi("Aggiornamento " + remoteName
+                        + " scaricato e verificato (firma Habix).",
+                        "Aggiorna a " + remoteName, true);
+                main.post(() -> installApk(apk));
+            } catch (Exception e) {
+                setUpdateUi("Aggiornamento non riuscito: " + e.getMessage(),
+                        "Riprova aggiornamento", true);
+                toast("Aggiornamento fallito: " + e.getMessage());
+            } finally {
+                synchronized (this) {
+                    updateDownloadInFlight = false;
+                }
+            }
+        });
+    }
+
+    /**
+     * Verifica prima dell'installazione: SHA-256 dichiarato, stesso
+     * pacchetto, versione più recente e stessa firma dell'app
+     * installata. Un APK manomesso o firmato da altri viene rifiutato
+     * qui, prima ancora dell'installer di sistema.
+     */
+    private void verifyUpdateApk(File apk, JSONObject info) throws Exception {
+        String expectedSha = info.getString("sha256").trim().toLowerCase();
+        String actualSha = sha256Hex(new FileInputStream(apk));
+        if (!expectedSha.equals(actualSha)) {
+            throw new Exception("SHA-256 non coincide, APK scartato");
+        }
+        PackageManager pm = getPackageManager();
+        PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(),
+                PackageManager.GET_SIGNING_CERTIFICATES);
+        if (archive == null) {
+            throw new Exception("APK non leggibile");
+        }
+        if (!getPackageName().equals(archive.packageName)) {
+            throw new Exception("Pacchetto diverso: " + archive.packageName);
+        }
+        if (archive.getLongVersionCode() <= appVersionCode()) {
+            throw new Exception("Versione non più recente");
+        }
+        if (archive.getLongVersionCode() != info.optLong("version_code", -1)) {
+            throw new Exception("Versione diversa da quella dichiarata");
+        }
+        String archiveCert = signingCertSha256(archive);
+        String installedCert = signingCertSha256(
+                pm.getPackageInfo(getPackageName(),
+                        PackageManager.GET_SIGNING_CERTIFICATES));
+        if (archiveCert == null || !archiveCert.equals(installedCert)) {
+            throw new Exception("Firma diversa da Habix Confirm, APK scartato");
+        }
+    }
+
+    private String signingCertSha256(PackageInfo info) throws Exception {
+        if (info == null || info.signingInfo == null
+                || info.signingInfo.getApkContentsSigners() == null
+                || info.signingInfo.getApkContentsSigners().length == 0) {
+            return null;
+        }
+        byte[] cert = info.signingInfo.getApkContentsSigners()[0].toByteArray();
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        return toHex(digest.digest(cert));
+    }
+
+    private String sha256Hex(InputStream in) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = in) {
+            byte[] buffer = new byte[16384];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        return toHex(digest.digest());
+    }
+
+    private String toHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
+    }
+
+    /** Installazione via PackageInstaller: conferma finale di sistema. */
+    private void installApk(File apk) {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            // Prima volta: Android chiede di autorizzare Habix Confirm
+            // a installare app. Al ritorno si riprende da onResume.
+            pendingInstallApk = apk;
+            toast("Autorizza Habix Confirm a installare aggiornamenti, "
+                    + "poi torna qui: l'installazione riprende da sola.");
+            Intent settings = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(settings);
+            return;
+        }
+        try {
+            PackageInstaller installer =
+                    getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams params =
+                    new PackageInstaller.SessionParams(
+                            PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(getPackageName());
+            int sessionId = installer.createSession(params);
+            PackageInstaller.Session session =
+                    installer.openSession(sessionId);
+            try (OutputStream out = session.openWrite(
+                    "habix-confirm.apk", 0, apk.length());
+                 InputStream in = new FileInputStream(apk)) {
+                byte[] buffer = new byte[16384];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, read);
+                }
+                session.fsync(out);
+            }
+            Intent result = new Intent(this, MainActivity.class);
+            result.setAction(ACTION_INSTALL_RESULT);
+            PendingIntent pending = PendingIntent.getActivity(
+                    this, sessionId, result,
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                            | PendingIntent.FLAG_MUTABLE);
+            session.commit(pending.getIntentSender());
+            session.close();
+            setUpdateUi("Installazione avviata: conferma sul telefono.",
+                    "Controlla aggiornamenti", true);
+        } catch (Exception e) {
+            toast("Installazione non avviata: " + e.getMessage());
+            setUpdateUi("Installazione non avviata: " + e.getMessage(),
+                    "Riprova aggiornamento", true);
+        }
+    }
+
+    private void handleInstallResult(Intent intent) {
+        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999);
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirm;
+            if (Build.VERSION.SDK_INT >= 33) {
+                confirm = intent.getParcelableExtra(
+                        Intent.EXTRA_INTENT, Intent.class);
+            } else {
+                confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            }
+            if (confirm != null) {
+                startActivity(confirm);
+            }
+        } else if (status == PackageInstaller.STATUS_SUCCESS) {
+            availableUpdate = null;
+            toast("Habix Confirm aggiornata ✓");
+            setUpdateUi("Sei aggiornato: versione " + appVersionName() + ".",
+                    "Controlla aggiornamenti", true);
+        } else if (status != -999) {
+            String message = intent.getStringExtra(
+                    PackageInstaller.EXTRA_STATUS_MESSAGE);
+            toast("Installazione non completata"
+                    + (message == null ? "." : ": " + message));
+            setUpdateUi("Installazione non completata. Versione installata "
+                    + appVersionName() + ".",
+                    "Controlla aggiornamenti", true);
+        }
     }
 }

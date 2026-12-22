@@ -1,11 +1,22 @@
 #!/usr/bin/env bash
 # Build APK senza Gradle: aapt2 + javac + d8 + zipalign + apksigner.
+#
+# Toolchain e chiave di firma stanno fuori dal repo (mai pubblicati):
+#   HABIX_TOOLCHAIN  cartella con jdk/ e android-sdk/ (default ./toolchain)
+#   HABIX_KEYSTORE   keystore di firma (default ./habix-confirm-prototype.keystore)
+# La versione si legge da app/src/main/AndroidManifest.xml; l'output è
+# habix-confirm-<versione>.apk nella radice del repo. Dopo la build,
+# aggiorna app-version.json (versione, URL APK, SHA-256) per il canale
+# di aggiornamento in-app.
 set -euo pipefail
 cd "$(dirname "$0")"
-export JAVA_HOME="$PWD/toolchain/jdk"
+TOOLCHAIN="${HABIX_TOOLCHAIN:-$PWD/toolchain}"
+KEYSTORE="${HABIX_KEYSTORE:-$PWD/habix-confirm-prototype.keystore}"
+export JAVA_HOME="$TOOLCHAIN/jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
-BT="$PWD/toolchain/android-sdk/build-tools/34.0.0"
-ANDROID_JAR="$PWD/toolchain/android-sdk/platforms/android-34/android.jar"
+BT="$TOOLCHAIN/android-sdk/build-tools/34.0.0"
+ANDROID_JAR="$TOOLCHAIN/android-sdk/platforms/android-34/android.jar"
+VERSION="$(grep -o 'android:versionName="[^"]*"' app/src/main/AndroidManifest.xml | cut -d'"' -f2)"
 OUT="$PWD/build"
 rm -rf "$OUT" && mkdir -p "$OUT/classes" "$OUT/dex"
 
@@ -27,14 +38,18 @@ cp "$OUT/base.apk" "$OUT/unsigned.apk"
 
 # Chiave di firma prototipo: generata localmente, mai pubblicata.
 # Per la distribuzione Habix va sostituita con la chiave definitiva custodita.
-if [ ! -f "$PWD/habix-confirm-prototype.keystore" ]; then
-  "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$PWD/habix-confirm-prototype.keystore" \
+# ATTENZIONE: cambiare chiave rompe aggiornamento in-app e abbinamento
+# (Android rifiuta APK con firma diversa sopra l'app installata).
+if [ ! -f "$KEYSTORE" ]; then
+  "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$KEYSTORE" \
     -alias habix-confirm -keyalg RSA -keysize 2048 -validity 3650 \
     -storepass habix-prototype -keypass habix-prototype \
     -dname "CN=Habix Confirm Prototype" >/dev/null 2>&1
 fi
-"$BT/apksigner" sign --ks "$PWD/habix-confirm-prototype.keystore" \
+"$BT/apksigner" sign --ks "$KEYSTORE" \
   --ks-pass pass:habix-prototype --key-pass pass:habix-prototype \
-  --out "$PWD/habix-confirm-0.1.3.apk" "$OUT/aligned.apk"
-"$BT/apksigner" verify --print-certs "$PWD/habix-confirm-0.1.3.apk" | head -3
-ls -lh "$PWD/habix-confirm-0.1.3.apk"
+  --out "$PWD/habix-confirm-$VERSION.apk" "$OUT/aligned.apk"
+"$BT/apksigner" verify --print-certs "$PWD/habix-confirm-$VERSION.apk"
+"$BT/aapt2" dump badging "$PWD/habix-confirm-$VERSION.apk" | sed -n "1,3p"
+ls -lh "$PWD/habix-confirm-$VERSION.apk"
+sha256sum "$PWD/habix-confirm-$VERSION.apk"

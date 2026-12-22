@@ -20,11 +20,18 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
   minSdk 28, targetSdk 34): abbinamento, richieste pendenti,
   BiometricPrompt con CryptoObject, chiave privata nell'Android
   Keystore utilizzabile solo dopo impronta forte, invalidata se si
-  registra una nuova impronta.
+  registra una nuova impronta. Grafica Habix (navy, gradiente
+  ciano→viola, accento ambra) e aggiornamenti in-app da GitHub.
+- `app-version.json` — canale di aggiornamento dell'app: versione,
+  URL APK e SHA-256 letti dall'app all'apertura. La versione
+  dell'app è indipendente da quella dell'integrazione HA: un
+  aggiornamento solo-app non richiede installazione né riavvio HA.
 - `docs/piano-architettura.md` — architettura e limiti dichiarati.
-- `build-apk.sh` — build APK senza Gradle (richiede toolchain locale
-  JDK 17 + Android SDK 34 in `toolchain/`, non versionata; chiave di
-  firma prototipo locale, mai pubblicata).
+- `build-apk.sh` — build APK senza Gradle (toolchain JDK 17 +
+  Android SDK 34 e chiave di firma fuori dal repo, via
+  `HABIX_TOOLCHAIN` / `HABIX_KEYSTORE`; chiave mai pubblicata).
+  Dopo la build aggiorna `app-version.json` con versione, URL e
+  SHA-256 del nuovo APK.
 - `tests/test_flow.py` — flusso completo simulato fuori da HA.
 
 ## Uso
@@ -48,6 +55,18 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
    e la notifica viene rimossa dal telefono.
    Alla conferma verificata parte l'evento
    `habix_confirm_confirmed`; al rifiuto `habix_confirm_denied`.
+
+## Aggiornamenti app
+
+Niente Play Store: all'apertura manuale l'app legge
+`app-version.json` dal repo GitHub; se c'è una versione più recente
+mostra «Aggiorna a x.y.z». Al tocco scarica l'APK, verifica SHA-256,
+pacchetto, versione e **stessa firma** dell'app installata, poi avvia
+l'installer di sistema (conferma finale sempre dell'utente; la prima
+volta Android chiede di autorizzare Habix Confirm a installare app).
+L'aggiornamento si installa sopra l'app esistente: abbinamento e
+chiave impronta restano. Dal deep link di una sfida il controllo
+aggiornamenti non parte, per non ritardare la conferma.
 
 ## Sicurezza
 
