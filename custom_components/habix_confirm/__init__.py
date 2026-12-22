@@ -71,6 +71,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         "clickAction":
                             f"habixconfirm://challenge/{challenge['challenge_id']}",
                         "tag": f"habix-confirm-{challenge['challenge_id']}",
+                        # Consegna immediata: la sfida scade in 90 s e il
+                        # tocco deve aprire subito l'impronta nell'app.
+                        "priority": "high",
+                        "ttl": 0,
                     },
                 },
                 blocking=False,

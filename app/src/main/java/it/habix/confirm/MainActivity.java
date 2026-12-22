@@ -69,6 +69,24 @@ public class MainActivity extends Activity {
     private Button rejectButton;
 
     private JSONObject currentChallenge;
+    private boolean resumed;
+    private boolean promptShowing;
+    private boolean fetchInFlight;
+    private String wantedChallengeId;
+    private String autoPromptedChallengeId;
+
+    /** Mentre l'app è in primo piano ricontrolla le richieste da sola:
+     *  niente chiudi/riapri per vedere una richiesta appena arrivata. */
+    private final Runnable pollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed) {
+                return;
+            }
+            fetchPending(true, true);
+            main.postDelayed(this, 3000);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -77,9 +95,25 @@ public class MainActivity extends Activity {
         buildUi();
         handleIntent(getIntent());
         refreshStatus();
-        if (isPaired()) {
-            fetchPending();
-        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        refreshStatus();
+        // Apertura, ritorno in primo piano o deep link: controlla subito
+        // e, se c'è una richiesta, apri l'impronta da sola.
+        fetchPending(true, true);
+        main.removeCallbacks(pollRunnable);
+        main.postDelayed(pollRunnable, 3000);
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        main.removeCallbacks(pollRunnable);
+        super.onPause();
     }
 
     @Override
@@ -87,9 +121,7 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleIntent(intent);
-        if (isPaired()) {
-            fetchPending();
-        }
+        fetchPending(true, false);
     }
 
     // ---------------------------------------------------------------- UI
@@ -159,7 +191,7 @@ public class MainActivity extends Activity {
         root.addView(rejectButton);
 
         Button refresh = button("Controlla richieste", CYAN, Color.WHITE);
-        refresh.setOnClickListener(v -> fetchPending());
+        refresh.setOnClickListener(v -> fetchPending(true, false));
         root.addView(refresh);
 
         root.addView(label("Abbinamento", 18, TEXT, true));
@@ -241,6 +273,12 @@ public class MainActivity extends Activity {
         }
         Uri data = intent.getData();
         if (data != null && "habixconfirm".equals(data.getScheme())) {
+            // Deep link dalla notifica: ricorda quale richiesta aprire e
+            // accendi/mostra la schermata anche da telefono bloccato;
+            // la firma resta protetta dall'impronta.
+            wantedChallengeId = data.getLastPathSegment();
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
             toast("Richiesta ricevuta: controllo…");
         }
     }
@@ -302,6 +340,10 @@ public class MainActivity extends Activity {
     }
 
     private void signWithBiometric(String title, byte[] payload, SignCallback cb) {
+        if (promptShowing) {
+            return;
+        }
+        promptShowing = true;
         try {
             ensureKey();
             Signature signature = Signature.getInstance("SHA256withECDSA");
@@ -311,7 +353,10 @@ public class MainActivity extends Activity {
                     .setTitle(title)
                     .setSubtitle("Tocca il sensore di impronta")
                     .setNegativeButton("Annulla", executor,
-                            (dialog, which) -> cb.onError("Annullato."))
+                            (dialog, which) -> {
+                                promptShowing = false;
+                                cb.onError("Annullato.");
+                            })
                     .build();
             prompt.authenticate(
                     new BiometricPrompt.CryptoObject(signature),
@@ -322,6 +367,7 @@ public class MainActivity extends Activity {
                         public void onAuthenticationSucceeded(
                                 BiometricPrompt.AuthenticationResult result) {
                             try {
+                                promptShowing = false;
                                 Signature s = result.getCryptoObject().getSignature();
                                 s.update(payload);
                                 cb.onSigned(Base64.encodeToString(
@@ -333,10 +379,12 @@ public class MainActivity extends Activity {
 
                         @Override
                         public void onAuthenticationError(int code, CharSequence msg) {
+                            promptShowing = false;
                             cb.onError("Impronta non confermata: " + msg);
                         }
                     });
         } catch (Exception e) {
+            promptShowing = false;
             cb.onError("Chiave non disponibile (nuova impronta registrata? "
                     + "riabbina il telefono): " + e.getMessage());
         }
@@ -420,32 +468,83 @@ public class MainActivity extends Activity {
                 codeField.post(() -> codeField.setText(""));
                 main.post(this::refreshStatus);
                 toast("Telefono abbinato. Ora puoi confermare con l'impronta.");
-                fetchPending();
+                fetchPending(true, true);
             } catch (Exception e) {
                 toast("Abbinamento fallito: " + e.getMessage());
             }
         });
     }
 
-    private void fetchPending() {
+    /**
+     * Controlla le richieste pendenti.
+     *
+     * @param autoPrompt se true e c'è una richiesta nuova, apre subito
+     *                   il prompt impronta senza toccare "Conferma"
+     * @param quiet      se true (controlli automatici) non disturba con
+     *                   messaggi di stato a ogni giro
+     */
+    private void fetchPending(boolean autoPrompt, boolean quiet) {
         if (!isPaired()) {
-            toast("Prima abbina il telefono.");
+            if (!quiet) {
+                toast("Prima abbina il telefono.");
+            }
             return;
+        }
+        synchronized (this) {
+            if (fetchInFlight) {
+                return;
+            }
+            fetchInFlight = true;
         }
         inBackground(() -> {
             try {
                 JSONObject res = http("GET",
                         "/api/habix_confirm/challenges/pending", null, true);
                 JSONArray list = res.optJSONArray("challenges");
-                if (list != null && list.length() > 0) {
-                    showChallenge(list.getJSONObject(0));
-                    toast("Richiesta in attesa di conferma.");
+                JSONObject chosen = null;
+                if (list != null) {
+                    for (int i = 0; i < list.length(); i++) {
+                        JSONObject item = list.getJSONObject(i);
+                        if (chosen == null) {
+                            chosen = item;
+                        }
+                        if (wantedChallengeId != null && wantedChallengeId
+                                .equals(item.optString("challenge_id"))) {
+                            chosen = item;
+                            break;
+                        }
+                    }
+                }
+                if (chosen != null) {
+                    showChallenge(chosen);
+                    String id = chosen.optString("challenge_id");
+                    if (autoPrompt && resumed && !promptShowing
+                            && !id.equals(autoPromptedChallengeId)) {
+                        // Una sola apertura automatica per richiesta: se
+                        // l'utente annulla, resta il pulsante manuale e
+                        // il controllo periodico non riapre il prompt.
+                        autoPromptedChallengeId = id;
+                        toast("Conferma con l'impronta…");
+                        main.postDelayed(this::confirmCurrent, 350);
+                    } else if (!quiet) {
+                        toast("Richiesta in attesa di conferma.");
+                    }
                 } else {
                     showChallenge(null);
-                    toast("Nessuna richiesta in attesa.");
+                    autoPromptedChallengeId = null;
+                    wantedChallengeId = null;
+                    if (!quiet) {
+                        toast("Nessuna richiesta in attesa.");
+                    }
                 }
             } catch (Exception e) {
-                toast("Controllo fallito: " + e.getMessage());
+                if (!quiet) {
+                    toast("Controllo fallito: " + e.getMessage());
+                }
+            } finally {
+                synchronized (this) {
+                    fetchInFlight = false;
+                }
             }
         });
     }
@@ -479,7 +578,7 @@ public class MainActivity extends Activity {
                                         body, true);
                                 showChallenge(null);
                                 toast("Confermato con impronta ✓");
-                                fetchPending();
+                                fetchPending(true, true);
                             } catch (Exception e) {
                                 toast("Invio conferma fallito: "
                                         + e.getMessage());
@@ -506,7 +605,7 @@ public class MainActivity extends Activity {
                 http("POST", "/api/habix_confirm/reject", body, true);
                 showChallenge(null);
                 toast("Richiesta rifiutata.");
-                fetchPending();
+                fetchPending(true, true);
             } catch (Exception e) {
                 toast("Rifiuto fallito: " + e.getMessage());
             }
