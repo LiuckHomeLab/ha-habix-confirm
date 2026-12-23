@@ -259,11 +259,93 @@ async def main() -> None:
     manager.hass = None
     assert manager.notify_service_for_user("user-luca") is None
 
+    # --- Fallback PIN: chiavi separate, metodo provato dalla chiave.
+    pin_key = ec.generate_private_key(ec.SECP256R1())
+    pin_public = base64.b64encode(pin_key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+    code_pin = manager.create_pairing_code("user-pin")
+    paired_pin = await manager.async_pair(
+        code_pin, "Telefono senza impronta", pin_public,
+        auth_method="device_credential",
+        capabilities={"biometric_status": "none_enrolled",
+                      "device_credential_available": True,
+                      "app_version": "0.3.1", "evil": "x"})
+    assert paired_pin["auth_methods"] == ["device_credential"]
+    pin_device = manager.devices[paired_pin["device_id"]]
+    # Solo-PIN non deve sembrare biometrico a versioni vecchie.
+    assert pin_device["public_key"] == ""
+    assert "evil" not in pin_device["auth_capabilities"]
+    own_pin = manager.devices_for_user("user-pin")[0]
+    assert own_pin["auth_methods"] == ["device_credential"]
+    assert "auth_keys" not in own_pin
+    ch_pin = manager.create_challenge(
+        action_id="habix_shortcuts.run", title="Arrivo a casa",
+        description="", data={}, user_id="user-pin", notify=False)
+    assert manager.pending_for_device(
+        paired_pin["device_id"])[0]["auth_methods"] == \
+        ["device_credential"]
+    sig_pin = pin_key.sign(canonical_payload(ch_pin),
+                           ec.ECDSA(hashes.SHA256()))
+    # Firma PIN dichiarata impronta: rifiutata, sfida ancora viva.
+    assert manager.respond(
+        paired_pin["device_id"], ch_pin["challenge_id"],
+        base64.b64encode(sig_pin).decode(),
+        auth_method="biometric") is None
+    result_pin = manager.respond(
+        paired_pin["device_id"], ch_pin["challenge_id"],
+        base64.b64encode(sig_pin).decode(),
+        auth_method="device_credential")
+    assert result_pin["auth_method"] == "device_credential"
+    assert manager.challenge_result(
+        "user-pin", ch_pin["challenge_id"]) == {
+            "state": "approved", "auth_method": "device_credential"}
+    assert manager.devices_for_user("user-pin")[0][
+        "last_auth_method"] == "device_credential"
+
+    # Telefono legacy (solo public_key): resta impronta, nessuna
+    # migrazione silenziosa a PIN.
+    legacy_id = "legacy-device"
+    manager.devices[legacy_id] = {
+        "user_id": "user-legacy", "device_name": "Telefono storico",
+        "public_key": public_b64, "token_hash": "x", "created_at": 1}
+    manager._normalize_device(manager.devices[legacy_id])
+    assert manager.devices_for_user("user-legacy")[0][
+        "auth_methods"] == ["biometric"]
+    # Cambio metodo senza codice HA valido: rifiutato.
+    assert await manager.async_activate_auth_method(
+        legacy_id, "000000", pin_public,
+        "device_credential") is None
+    # Codice di un altro utente: rifiutato.
+    other_code = manager.create_pairing_code("user-altro")
+    assert await manager.async_activate_auth_method(
+        legacy_id, other_code, pin_public,
+        "device_credential") is None
+    # Codice proprio: PIN sostituisce impronta (una sola chiave).
+    own_code = manager.create_pairing_code("user-legacy")
+    activated = await manager.async_activate_auth_method(
+        legacy_id, own_code, pin_public, "device_credential",
+        {"biometric_status": "no_hardware",
+         "device_credential_available": True})
+    assert activated["auth_methods"] == ["device_credential"]
+    assert list(manager.devices[legacy_id]["auth_keys"]) == \
+        ["device_credential"]
+    assert manager.devices[legacy_id]["public_key"] == ""
+    # E ritorno a impronta, sempre con codice proprio.
+    back_code = manager.create_pairing_code("user-legacy")
+    assert (await manager.async_activate_auth_method(
+        legacy_id, back_code, public_b64, "biometric"))[
+            "auth_methods"] == ["biometric"]
+    assert manager.devices[legacy_id]["public_key"] == public_b64
+    del manager.devices[legacy_id]
+
     print("PASS: abbinamento, firma, replay, chiave sbagliata, rifiuto, "
           "revoca, notifica Companion per utente, pannello self-service "
           "(propri telefoni, rinomina/revoca isolate, codice rigenerato, "
           "esiti prova, più telefoni, notify=False senza notifica "
-          "Companion, notify_service_for_user)")
+          "Companion, notify_service_for_user, fallback PIN con chiave "
+          "separata/metodo verificato, legacy impronta, cambio metodo "
+          "solo con codice proprio)")
 
 
 asyncio.run(main())

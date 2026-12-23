@@ -1,6 +1,7 @@
 package it.habix.confirm;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -10,7 +11,9 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
+import android.hardware.fingerprint.FingerprintManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -50,14 +53,20 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.ECGenParameterSpec;
+import java.util.Enumeration;
 import java.util.concurrent.Executor;
 
 /**
- * Habix Confirm - conferma generica con impronta per Home Assistant.
+ * Habix Confirm - conferma identità per Home Assistant.
  *
- * La chiave privata nasce nell'Android Keystore, richiede autenticazione
- * biometrica forte a ogni firma e non lascia mai il telefono. HA verifica
- * la firma della sfida monouso con la chiave pubblica registrata.
+ * La chiave privata nasce nell'Android Keystore e non lascia mai il
+ * telefono. Un solo metodo attivo per telefono: impronta forte se
+ * disponibile, altrimenti PIN/segno/password del telefono (Android
+ * 11+ per legare il PIN a ogni firma). Chiavi separate per metodo:
+ * HA verifica la firma con la chiave del metodo registrato, quindi
+ * un telefono con impronta non conserva anche una chiave PIN più
+ * debole e il metodo in audit è provato dalla chiave. Cambiare
+ * metodo richiede un codice monouso generato in Home Assistant.
  *
  * Aggiornamenti: distribuzione APK diretto (niente Play Store). L'app
  * controlla app-version.json nel repo GitHub Habix, scarica l'APK,
@@ -68,6 +77,9 @@ import java.util.concurrent.Executor;
 public class MainActivity extends Activity {
 
     private static final String KEY_ALIAS = "habix_confirm";
+    private static final String METHOD_BIOMETRIC = "biometric";
+    private static final String METHOD_DEVICE_CREDENTIAL =
+            "device_credential";
     private static final String PREFS = "habix_confirm";
     private static final String ACTION_INSTALL_RESULT =
             "it.habix.confirm.INSTALL_RESULT";
@@ -115,6 +127,9 @@ public class MainActivity extends Activity {
     private Button updateButton;
     private TextView widgetStatus;
     private LinearLayout widgetShortcutsBox;
+    private TextView identityStatus;
+    private EditText identityCodeField;
+    private Button identityButton;
 
     protected JSONObject currentChallenge;
     private boolean resumed;
@@ -122,11 +137,11 @@ public class MainActivity extends Activity {
     private boolean fetchInFlight;
     protected String wantedChallengeId;
     /** Aperta da deep link (HA/notifica): niente controllo
-     *  aggiornamenti (non ritardare l'impronta) e chiusura immediata
+     *  aggiornamenti (non ritardare la conferma) e chiusura immediata
      *  se la sfida è già chiusa/scaduta. A richiesta conclusa l'app
      *  si chiude sempre, anche aperta a mano. Da HA l'activity è
      *  trasparente (ConfirmActivity): pagina HA visibile dietro,
-     *  solo prompt impronta; a mano dall'icona UI normale. */
+     *  solo prompt identità; a mano dall'icona UI normale. */
     protected boolean returnToCaller;
 
     /** True solo in ConfirmActivity: niente UI, solo prompt. */
@@ -174,12 +189,12 @@ public class MainActivity extends Activity {
         handleIntent(getIntent());
         refreshStatus();
         // Controllo aggiornamenti solo all'apertura manuale: dal deep
-        // link di una sfida non deve mai ritardare l'impronta.
+        // link di una sfida non deve mai ritardare la conferma.
         if (!returnToCaller) {
             checkForUpdates(false);
         }
         // Avvio a mano: aggiorna widget spesa/shortcut e la sezione
-        // dedicata. Dal deep link impronta niente: non ritardare.
+        // dedicata. Dal deep link niente controlli: non ritardare.
         if (!isTransparentConfirm()) {
             refreshWidgetSection();
         }
@@ -191,7 +206,7 @@ public class MainActivity extends Activity {
         resumed = true;
         refreshStatus();
         // Apertura, ritorno in primo piano o deep link: controlla subito
-        // e, se c'è una richiesta, apri l'impronta da sola.
+        // e, se c'è una richiesta, apri la conferma da sola.
         fetchPending(true, true);
         main.removeCallbacks(pollRunnable);
         main.postDelayed(pollRunnable, 3000);
@@ -361,7 +376,7 @@ public class MainActivity extends Activity {
         titlesLp.setMargins(dp(14), 0, 0, 0);
         titles.setLayoutParams(titlesLp);
         titles.addView(text("Habix Confirm", 24, TEXT, true));
-        titles.addView(text("Conferma con impronta per Home Assistant",
+        titles.addView(text("Impronta o PIN del telefono per Home Assistant",
                 14, MUTED, false));
         header.addView(titles);
         TextView versionChip = text("v" + appVersionName(), 13, MUTED, true);
@@ -392,6 +407,24 @@ public class MainActivity extends Activity {
         statusRow.addView(statusTexts);
         statusCard.addView(statusRow);
         root.addView(statusCard);
+
+        // --- Metodo di conferma identità (impronta o PIN telefono)
+        LinearLayout identityCard = card();
+        identityCard.addView(sectionLabel("Conferma identità"));
+        identityStatus = text("", 15, MUTED, false);
+        LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        idLp.setMargins(0, dp(10), 0, 0);
+        identityStatus.setLayoutParams(idLp);
+        identityCard.addView(identityStatus);
+        identityCodeField = field(
+                "Codice dal pannello Habix Confirm in HA", "");
+        identityCard.addView(identityCodeField);
+        identityButton = primaryButton("Attiva metodo");
+        identityButton.setOnClickListener(v -> activateAuthMethod());
+        identityCard.addView(identityButton);
+        root.addView(identityCard);
 
         // Messaggi transitori (esiti, errori)
         messageView = text("", 14, WARN, false);
@@ -437,7 +470,7 @@ public class MainActivity extends Activity {
 
         challengeDesc = text(
                 "Quando Home Assistant chiede una conferma, arriva qui "
-                + "e il prompt impronta si apre da solo.", 15, MUTED, false);
+                + "e il prompt di identità si apre da solo.", 15, MUTED, false);
         LinearLayout.LayoutParams cdLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -456,7 +489,7 @@ public class MainActivity extends Activity {
         actionChip.setVisibility(View.GONE);
         challengeCard.addView(actionChip);
 
-        confirmButton = primaryButton("Conferma con impronta");
+        confirmButton = primaryButton("Conferma identità");
         confirmButton.setOnClickListener(v -> confirmCurrent());
         challengeCard.addView(confirmButton);
 
@@ -479,7 +512,7 @@ public class MainActivity extends Activity {
         View spacer = new View(this);
         spacer.setLayoutParams(new LinearLayout.LayoutParams(dp(12), 1));
         actionsRow.addView(spacer);
-        Button test = smallGhostButton("Prova impronta");
+        Button test = smallGhostButton("Prova conferma");
         test.setOnClickListener(v -> localTest());
         actionsRow.addView(test);
         root.addView(actionsRow);
@@ -565,7 +598,7 @@ public class MainActivity extends Activity {
         Button unpair = ghostButton("Scollega dispositivo", RED);
         unpair.setOnClickListener(v -> {
             prefs.edit().clear().apply();
-            deleteKey();
+            deleteAllKeys();
             currentChallenge = null;
             refreshStatus();
             // Prefs azzerate: anche i widget devono dire "non abbinato".
@@ -631,6 +664,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshStatus() {
+        refreshIdentity();
         main.post(() -> {
             if (statusDot == null) {
                 return;
@@ -659,7 +693,7 @@ public class MainActivity extends Activity {
                 challengeTitle.setText("Nessuna richiesta in attesa.");
                 challengeDesc.setText(
                         "Quando Home Assistant chiede una conferma, arriva "
-                        + "qui e il prompt impronta si apre da solo.");
+                        + "qui e il prompt di identità si apre da solo.");
                 actionChip.setVisibility(View.GONE);
                 confirmButton.setEnabled(false);
                 confirmButton.setAlpha(0.45f);
@@ -670,7 +704,7 @@ public class MainActivity extends Activity {
                         ch.optString("title", "Conferma richiesta"));
                 String desc = ch.optString("description", "");
                 challengeDesc.setText(desc.isEmpty()
-                        ? "Conferma con l'impronta per approvare." : desc);
+                        ? "Conferma la tua identità per approvare." : desc);
                 String action = ch.optString("action_id", "");
                 actionChip.setText(action);
                 actionChip.setVisibility(
@@ -699,7 +733,7 @@ public class MainActivity extends Activity {
         if (data != null && "habixconfirm".equals(data.getScheme())) {
             // Deep link dalla notifica: ricorda quale richiesta aprire e
             // accendi/mostra la schermata anche da telefono bloccato;
-            // la firma resta protetta dall'impronta.
+            // la firma resta protetta dal metodo registrato.
             wantedChallengeId = data.getLastPathSegment();
             returnToCaller = true;
             setShowWhenLocked(true);
@@ -707,25 +741,187 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------------------- Keystore
+    // ------------------------------------------------- identità e Keystore
 
-    private void ensureKey() throws Exception {
-        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-        ks.load(null);
-        if (ks.containsAlias(KEY_ALIAS)) {
+    private String biometricStatus() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            BiometricManager manager = getSystemService(BiometricManager.class);
+            if (manager == null) {
+                return "unknown";
+            }
+            int result = manager.canAuthenticate(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG);
+            switch (result) {
+                case BiometricManager.BIOMETRIC_SUCCESS:
+                    return "available";
+                case BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED:
+                    return "none_enrolled";
+                case BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE:
+                    return "no_hardware";
+                case BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE:
+                case BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED:
+                    return "unavailable";
+                default:
+                    return "unknown";
+            }
+        }
+        // Android 9: niente BiometricManager, usa FingerprintManager.
+        try {
+            FingerprintManager manager =
+                    getSystemService(FingerprintManager.class);
+            if (manager == null || !manager.isHardwareDetected()) {
+                return "no_hardware";
+            }
+            return manager.hasEnrolledFingerprints()
+                    ? "available" : "none_enrolled";
+        } catch (Exception e) {
+            return "unknown";
+        }
+    }
+
+    private boolean deviceCredentialUsable() {
+        // Il PIN legato a ogni firma (AUTH_DEVICE_CREDENTIAL con
+        // validità 0) esiste da Android 11: su Android 9/10 una
+        // chiave con validità temporale potrebbe firmare senza
+        // chiedere il PIN a ogni conferma, quindi non la usiamo.
+        if (Build.VERSION.SDK_INT < 30) {
+            return false;
+        }
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        return keyguard != null && keyguard.isDeviceSecure();
+    }
+
+    /**
+     * Metodo da usare ora: impronta se disponibile; PIN solo se
+     * l'impronta è assente o non registrata. Se la biometria è
+     * temporaneamente non disponibile/sconosciuta non si degrada a
+     * PIN: si resta sul metodo già registrato (o nessuno, prima
+     * dell'abbinamento) e il prompt/guida dirà di riprovare.
+     */
+    private String preferredAuthMethod() {
+        String status = biometricStatus();
+        if ("available".equals(status)) {
+            return METHOD_BIOMETRIC;
+        }
+        if (("none_enrolled".equals(status)
+                || "no_hardware".equals(status))
+                && deviceCredentialUsable()) {
+            return METHOD_DEVICE_CREDENTIAL;
+        }
+        if ("unavailable".equals(status) || "unknown".equals(status)) {
+            return registeredAuthMethod();
+        }
+        return null;
+    }
+
+    private JSONObject authCapabilities() throws Exception {
+        return new JSONObject()
+                .put("biometric_status", biometricStatus())
+                .put("device_credential_available",
+                        deviceCredentialUsable())
+                .put("app_version", appVersionName());
+    }
+
+    private String methodLabel(String method) {
+        return METHOD_DEVICE_CREDENTIAL.equals(method)
+                ? "PIN del telefono" : "Impronta";
+    }
+
+    /** Metodo registrato in HA; telefoni vecchi = impronta storica. */
+    private String registeredAuthMethod() {
+        if (!isPaired()) {
+            return null;
+        }
+        String method = prefs.getString("auth_method", METHOD_BIOMETRIC);
+        return METHOD_DEVICE_CREDENTIAL.equals(method)
+                ? METHOD_DEVICE_CREDENTIAL : METHOD_BIOMETRIC;
+    }
+
+    private String registeredKeyAlias() {
+        return prefs.getString("auth_key_alias", KEY_ALIAS);
+    }
+
+    private void refreshIdentity() {
+        if (identityStatus == null) {
             return;
         }
+        main.post(() -> {
+            if (identityStatus == null) {
+                return;
+            }
+            String preferred = preferredAuthMethod();
+            String registered = registeredAuthMethod();
+            boolean showActivation = false;
+            if (!isPaired()) {
+                identityStatus.setText(preferred == null
+                        ? "Nessun metodo disponibile: registra "
+                                + "un'impronta oppure imposta PIN, segno "
+                                + "o password del telefono, poi abbina."
+                        : "All'abbinamento verrà registrato: "
+                                + methodLabel(preferred) + ".");
+            } else if (preferred == null) {
+                identityStatus.setText("Metodo registrato: "
+                        + methodLabel(registered)
+                        + ", ma ora non è disponibile. Registra "
+                        + "un'impronta oppure imposta PIN/segno/password"
+                        + (Build.VERSION.SDK_INT < 30
+                                ? " (il PIN richiede Android 11+)" : "")
+                        + ", poi genera un codice nel pannello Habix "
+                        + "Confirm in HA e attiva il metodo qui.");
+                showActivation = true;
+            } else if (preferred.equals(registered)) {
+                identityStatus.setText("Metodo attivo: "
+                        + methodLabel(registered) + ".");
+            } else {
+                identityStatus.setText("Metodo attivo: "
+                        + methodLabel(registered)
+                        + ", ma ora è disponibile "
+                        + methodLabel(preferred)
+                        + ". Genera un codice nel pannello Habix Confirm "
+                        + "in HA e attivalo qui: la vecchia chiave verrà "
+                        + "sostituita, mai in silenzio.");
+                showActivation = true;
+            }
+            identityCodeField.setVisibility(
+                    showActivation && preferred != null
+                            ? View.VISIBLE : View.GONE);
+            identityButton.setVisibility(
+                    showActivation && preferred != null
+                            ? View.VISIBLE : View.GONE);
+            if (preferred != null) {
+                identityButton.setText("Attiva " + methodLabel(preferred));
+            }
+            if (confirmButton != null) {
+                confirmButton.setText(registered == null
+                        ? "Conferma identità"
+                        : "Conferma con " + methodLabel(registered)
+                                .toLowerCase());
+            }
+        });
+    }
+
+    private void generateKey(String alias, String method) throws Exception {
         KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(
-                KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
+                alias, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .setUserAuthenticationRequired(true)
-                .setInvalidatedByBiometricEnrollment(true);
+                // Solo la chiave impronta si invalida con una nuova
+                // impronta registrata; la chiave PIN viene sostituita
+                // esplicitamente con codice HA quando l'impronta
+                // diventa disponibile (l'app blocca il PIN da allora).
+                .setInvalidatedByBiometricEnrollment(
+                        METHOD_BIOMETRIC.equals(method));
         if (Build.VERSION.SDK_INT >= 30) {
-            spec.setUserAuthenticationParameters(
-                    0, KeyProperties.AUTH_BIOMETRIC_STRONG);
-        } else {
+            spec.setUserAuthenticationParameters(0,
+                    METHOD_DEVICE_CREDENTIAL.equals(method)
+                            ? KeyProperties.AUTH_DEVICE_CREDENTIAL
+                            : KeyProperties.AUTH_BIOMETRIC_STRONG);
+        } else if (METHOD_BIOMETRIC.equals(method)) {
             spec.setUserAuthenticationValidityDurationSeconds(-1);
+        } else {
+            throw new Exception(
+                    "PIN del telefono richiede Android 11 o successivo");
         }
         KeyPairGenerator gen = KeyPairGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
@@ -733,57 +929,204 @@ public class MainActivity extends Activity {
         gen.generateKeyPair();
     }
 
-    private void deleteKey() {
+    private String candidateAlias(String method) {
+        return "habix_confirm_" + method + "_"
+                + System.currentTimeMillis();
+    }
+
+    private void deleteKeyAlias(String alias) {
+        if (alias == null) {
+            return;
+        }
         try {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
-            if (ks.containsAlias(KEY_ALIAS)) {
-                ks.deleteEntry(KEY_ALIAS);
+            if (ks.containsAlias(alias)) {
+                ks.deleteEntry(alias);
             }
         } catch (Exception ignored) {
         }
     }
 
-    private String publicKeyBase64() throws Exception {
+    private void deleteOtherKeys(String keepAlias) {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            Enumeration<String> aliases = ks.aliases();
+            while (aliases.hasMoreElements()) {
+                String alias = aliases.nextElement();
+                if (alias.startsWith("habix_confirm")
+                        && !alias.equals(keepAlias)) {
+                    ks.deleteEntry(alias);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void deleteAllKeys() {
+        deleteOtherKeys(null);
+    }
+
+    private String publicKeyBase64(String alias) throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
-        PublicKey pub = ks.getCertificate(KEY_ALIAS).getPublicKey();
+        PublicKey pub = ks.getCertificate(alias).getPublicKey();
         return Base64.encodeToString(pub.getEncoded(), Base64.NO_WRAP);
     }
 
-    private PrivateKey privateKey() throws Exception {
+    private PrivateKey privateKey(String alias) throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
-        return (PrivateKey) ks.getKey(KEY_ALIAS, null);
+        return (PrivateKey) ks.getKey(alias, null);
     }
 
-    /** Chiede l'impronta e firma il payload; callback su thread principale. */
+    private boolean keyExists(String alias) {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            return ks.containsAlias(alias);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Attiva il metodo ora disponibile su telefono già abbinato. */
+    private void activateAuthMethod() {
+        if (!isPaired()) {
+            toast("Prima abbina il telefono.");
+            return;
+        }
+        String method = preferredAuthMethod();
+        String code = identityCodeField.getText().toString().trim();
+        if (method == null) {
+            toast("Registra un'impronta oppure imposta PIN/segno/"
+                    + "password del telefono, poi riprova.");
+            return;
+        }
+        if (code.isEmpty()) {
+            toast("Genera un codice nel pannello Habix Confirm in HA "
+                    + "e inseriscilo qui.");
+            return;
+        }
+        toast("Attivazione " + methodLabel(method) + "…");
+        inBackground(() -> {
+            String alias = candidateAlias(method);
+            try {
+                generateKey(alias, method);
+                JSONObject body = new JSONObject()
+                        .put("code", code)
+                        .put("public_key", publicKeyBase64(alias))
+                        .put("auth_method", method)
+                        .put("capabilities", authCapabilities());
+                http("POST", "/api/habix_confirm/auth-key", body, true);
+                prefs.edit().putString("auth_method", method)
+                        .putString("auth_key_alias", alias).apply();
+                deleteOtherKeys(alias);
+                identityCodeField.post(() -> identityCodeField.setText(""));
+                refreshIdentity();
+                toast(methodLabel(method) + " attivo ✓");
+            } catch (Exception e) {
+                deleteKeyAlias(alias);
+                toast("Attivazione fallita: " + e.getMessage());
+            }
+        });
+    }
+
+    /** Firma dopo conferma identità; callback su thread principale. */
     private interface SignCallback {
-        void onSigned(String signatureBase64);
-        /** userCancelled: l'utente ha annullato il prompt impronta
-         *  (pulsante Annulla o annullamento di sistema da gesto). */
+        void onSigned(String signatureBase64, String authMethod);
+        /** userCancelled: annullamento dal prompt di sistema. */
         void onError(String message, boolean userCancelled);
     }
 
-    private void signWithBiometric(String title, byte[] payload, SignCallback cb) {
+    private void signWithIdentity(String title, byte[] payload,
+                                  JSONArray allowedMethods,
+                                  SignCallback cb) {
+        String registered = registeredAuthMethod();
+        String preferred = preferredAuthMethod();
+        if (registered == null) {
+            cb.onError("Telefono non abbinato: apri Habix Confirm "
+                    + "e abbinalo.", false);
+            return;
+        }
+        if (preferred == null) {
+            cb.onError("Nessun metodo disponibile: registra "
+                    + "un'impronta oppure imposta PIN/segno/password "
+                    + "del telefono, poi attiva il metodo in Habix "
+                    + "Confirm con un codice dal pannello HA.", false);
+            return;
+        }
+        if (!preferred.equals(registered)) {
+            cb.onError("Metodo da aggiornare: ora è disponibile "
+                    + methodLabel(preferred)
+                    + ". Apri Habix Confirm, genera un codice nel "
+                    + "pannello HA e attiva "
+                    + methodLabel(preferred) + ".", false);
+            return;
+        }
+        if (allowedMethods != null) {
+            boolean allowed = false;
+            for (int i = 0; i < allowedMethods.length(); i++) {
+                if (registered.equals(allowedMethods.optString(i))) {
+                    allowed = true;
+                }
+            }
+            if (!allowed) {
+                cb.onError("Home Assistant non consente il metodo "
+                        + methodLabel(registered)
+                        + " per questo telefono: attivalo di nuovo "
+                        + "con un codice dal pannello HA.", false);
+                return;
+            }
+        }
+        String alias = registeredKeyAlias();
+        if (!keyExists(alias)) {
+            cb.onError("Chiave di conferma non disponibile: apri "
+                    + "Habix Confirm e attiva di nuovo il metodo con "
+                    + "un codice dal pannello HA.", false);
+            return;
+        }
+        signWithMethod(title, payload, registered, alias, cb);
+    }
+
+    private void signWithMethod(String title, byte[] payload,
+                                String method, String alias,
+                                SignCallback cb) {
         if (promptShowing) {
             return;
         }
         promptShowing = true;
         try {
-            ensureKey();
             Signature signature = Signature.getInstance("SHA256withECDSA");
-            signature.initSign(privateKey());
+            signature.initSign(privateKey(alias));
             Executor executor = r -> main.post(r);
-            BiometricPrompt prompt = new BiometricPrompt.Builder(this)
-                    .setTitle(title)
-                    .setSubtitle("Tocca il sensore di impronta")
-                    .setNegativeButton("Annulla", executor,
-                            (dialog, which) -> {
-                                promptShowing = false;
-                                cb.onError("Annullato.", true);
-                            })
-                    .build();
+            BiometricPrompt.Builder builder =
+                    new BiometricPrompt.Builder(this)
+                            .setTitle(title)
+                            .setSubtitle(METHOD_DEVICE_CREDENTIAL
+                                    .equals(method)
+                                    ? "Inserisci PIN, segno o password "
+                                            + "del telefono"
+                                    : "Tocca il sensore di impronta");
+            if (Build.VERSION.SDK_INT >= 30) {
+                builder.setAllowedAuthenticators(
+                        METHOD_DEVICE_CREDENTIAL.equals(method)
+                                ? BiometricManager.Authenticators
+                                        .DEVICE_CREDENTIAL
+                                : BiometricManager.Authenticators
+                                        .BIOMETRIC_STRONG);
+            }
+            if (METHOD_BIOMETRIC.equals(method)) {
+                // Con DEVICE_CREDENTIAL Android vieta il pulsante
+                // negativo: annullamento da sistema/indietro.
+                builder.setNegativeButton("Annulla", executor,
+                        (dialog, which) -> {
+                            promptShowing = false;
+                            cb.onError("Annullato.", true);
+                        });
+            }
+            BiometricPrompt prompt = builder.build();
             prompt.authenticate(
                     new BiometricPrompt.CryptoObject(signature),
                     new CancellationSignal(),
@@ -794,34 +1137,59 @@ public class MainActivity extends Activity {
                                 BiometricPrompt.AuthenticationResult result) {
                             try {
                                 promptShowing = false;
-                                Signature s = result.getCryptoObject().getSignature();
+                                Signature s = result.getCryptoObject()
+                                        .getSignature();
                                 s.update(payload);
                                 cb.onSigned(Base64.encodeToString(
-                                        s.sign(), Base64.NO_WRAP));
+                                        s.sign(), Base64.NO_WRAP), method);
                             } catch (Exception e) {
-                                cb.onError("Firma fallita: " + e.getMessage(),
-                                        false);
+                                cb.onError("Firma fallita: "
+                                        + e.getMessage(), false);
                             }
                         }
 
                         @Override
-                        public void onAuthenticationError(int code, CharSequence msg) {
+                        public void onAuthenticationError(
+                                int code, CharSequence msg) {
                             promptShowing = false;
-                            // Annulla passa dal pulsante negativo qui
-                            // sopra; questo copre l'annullamento da
-                            // gesto/sistema su richiesta dell'utente.
                             boolean cancelled = code
-                                    == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED;
-                            cb.onError(cancelled
-                                    ? "Annullato."
-                                    : "Impronta non confermata: " + msg,
-                                    cancelled);
+                                    == BiometricPrompt
+                                            .BIOMETRIC_ERROR_USER_CANCELED
+                                    || code == BiometricPrompt
+                                            .BIOMETRIC_ERROR_CANCELED;
+                            if (cancelled) {
+                                cb.onError("Annullato.", true);
+                            } else if (code == BiometricPrompt
+                                            .BIOMETRIC_ERROR_NO_BIOMETRICS
+                                    || code == BiometricPrompt
+                                            .BIOMETRIC_ERROR_HW_NOT_PRESENT
+                                    || code == BiometricPrompt
+                                            .BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL) {
+                                cb.onError("Metodo non disponibile: "
+                                        + "registra un'impronta oppure "
+                                        + "imposta PIN/segno/password del "
+                                        + "telefono, poi attiva il metodo "
+                                        + "in Habix Confirm con un codice "
+                                        + "dal pannello HA.", false);
+                            } else if (code == BiometricPrompt
+                                            .BIOMETRIC_ERROR_LOCKOUT
+                                    || code == BiometricPrompt
+                                            .BIOMETRIC_ERROR_LOCKOUT_PERMANENT) {
+                                cb.onError("Troppi tentativi: aspetta "
+                                        + "oppure sblocca il telefono e "
+                                        + "riprova.", false);
+                            } else {
+                                cb.onError("Conferma non riuscita: "
+                                        + msg, false);
+                            }
                         }
                     });
         } catch (Exception e) {
             promptShowing = false;
-            cb.onError("Chiave non disponibile (nuova impronta registrata? "
-                    + "riabbina il telefono): " + e.getMessage(), false);
+            cb.onError("Chiave non disponibile (nuova impronta "
+                    + "registrata? attiva di nuovo il metodo in Habix "
+                    + "Confirm con un codice dal pannello HA): "
+                    + e.getMessage(), false);
         }
     }
 
@@ -883,32 +1251,51 @@ public class MainActivity extends Activity {
             toast("Inserisci URL Home Assistant e codice di abbinamento.");
             return;
         }
+        String method = preferredAuthMethod();
+        if (method == null) {
+            toast("Nessun metodo disponibile: registra un'impronta "
+                    + "oppure imposta PIN/segno/password del telefono"
+                    + (Build.VERSION.SDK_INT < 30
+                            ? " (il PIN richiede Android 11+)" : "")
+                    + ", poi abbina.");
+            return;
+        }
         prefs.edit().putString("ha_url", url)
                 .putString("device_name", name).apply();
         toast("Abbinamento in corso…");
         inBackground(() -> {
+            String alias = candidateAlias(method);
             try {
-                deleteKey();
-                ensureKey();
+                // Chiave candidata: se il codice è sbagliato/scaduto,
+                // l'eventuale abbinamento precedente resta intatto.
+                generateKey(alias, method);
                 JSONObject body = new JSONObject()
                         .put("code", code)
                         .put("device_name", name)
-                        .put("public_key", publicKeyBase64());
+                        .put("public_key", publicKeyBase64(alias))
+                        .put("auth_method", method)
+                        .put("capabilities", authCapabilities());
                 JSONObject res = http("POST", "/api/habix_confirm/pair",
                         body, false);
                 prefs.edit()
                         .putString("device_id", res.getString("device_id"))
-                        .putString("device_token", res.getString("device_token"))
+                        .putString("device_token",
+                                res.getString("device_token"))
+                        .putString("auth_method", method)
+                        .putString("auth_key_alias", alias)
                         .apply();
+                deleteOtherKeys(alias);
                 codeField.post(() -> codeField.setText(""));
                 main.post(() -> {
                     refreshStatus();
                     setPairingExpanded(false);
                 });
-                toast("Telefono abbinato. Ora puoi confermare con l'impronta.");
+                toast("Telefono abbinato. Conferma con "
+                        + methodLabel(method).toLowerCase() + ".");
                 refreshWidgetSection();
                 fetchPending(true, true);
             } catch (Exception e) {
+                deleteKeyAlias(alias);
                 toast("Abbinamento fallito: " + e.getMessage());
             }
         });
@@ -918,7 +1305,7 @@ public class MainActivity extends Activity {
      * Controlla le richieste pendenti.
      *
      * @param autoPrompt se true e c'è una richiesta nuova, apre subito
-     *                   il prompt impronta senza toccare "Conferma"
+     *                   il prompt identità senza toccare "Conferma"
      * @param quiet      se true (controlli automatici) non disturba con
      *                   messaggi di stato a ogni giro
      */
@@ -967,7 +1354,7 @@ public class MainActivity extends Activity {
                         // rifiutata in HA e l'app si chiude.
                         autoPromptedChallengeId = id;
                         if (!isTransparentConfirm()) {
-                            toast("Conferma con l'impronta…");
+                            toast("Conferma la tua identità…");
                         }
                         main.postDelayed(this::confirmCurrent, 350);
                     } else if (!quiet) {
@@ -1041,21 +1428,25 @@ public class MainActivity extends Activity {
         if (ch == null) {
             return;
         }
-        signWithBiometric(ch.optString("title", "Conferma richiesta"),
-                canonicalPayload(ch), new SignCallback() {
+        signWithIdentity(ch.optString("title", "Conferma richiesta"),
+                canonicalPayload(ch),
+                ch.optJSONArray("auth_methods"), new SignCallback() {
                     @Override
-                    public void onSigned(String signatureBase64) {
+                    public void onSigned(String signatureBase64,
+                                         String authMethod) {
                         inBackground(() -> {
                             try {
                                 JSONObject body = new JSONObject()
                                         .put("challenge_id",
                                                 ch.optString("challenge_id"))
-                                        .put("signature", signatureBase64);
+                                        .put("signature", signatureBase64)
+                                        .put("auth_method", authMethod);
                                 http("POST", "/api/habix_confirm/respond",
                                         body, true);
                                 showChallenge(null);
-                                closeAndReturn(
-                                        "Confermato con impronta ✓");
+                                closeAndReturn("Confermato con "
+                                        + methodLabel(authMethod)
+                                                .toLowerCase() + " ✓");
                             } catch (Exception e) {
                                 handleFlowError(
                                         "Invio conferma fallito: "
@@ -1068,7 +1459,7 @@ public class MainActivity extends Activity {
                     public void onError(String message,
                                         boolean userCancelled) {
                         if (userCancelled) {
-                            // Annullata l'impronta: rifiuta la richiesta
+                            // Annullata la conferma: rifiuta la richiesta
                             // in HA (così il pannello non resta in attesa
                             // fino a scadenza e la notifica sparisce) e
                             // chiuditi, tornando a Home Assistant.
@@ -1115,17 +1506,54 @@ public class MainActivity extends Activity {
     }
 
     private void localTest() {
-        signWithBiometric("Prova impronta",
-                "habix-confirm-test".getBytes(StandardCharsets.UTF_8),
+        String payload = "habix-confirm-test";
+        if (isPaired()) {
+            signWithIdentity("Prova conferma identità",
+                    payload.getBytes(StandardCharsets.UTF_8), null,
+                    new SignCallback() {
+                        @Override
+                        public void onSigned(String signatureBase64,
+                                             String authMethod) {
+                            toast(methodLabel(authMethod)
+                                    + " OK: firma generata sul telefono ✓");
+                        }
+
+                        @Override
+                        public void onError(String message,
+                                            boolean userCancelled) {
+                            toast(message);
+                        }
+                    });
+            return;
+        }
+        String method = preferredAuthMethod();
+        if (method == null) {
+            toast("Nessun metodo disponibile: registra un'impronta "
+                    + "oppure imposta PIN/segno/password del telefono.");
+            return;
+        }
+        String alias = candidateAlias(method);
+        try {
+            generateKey(alias, method);
+        } catch (Exception e) {
+            toast("Prova non riuscita: " + e.getMessage());
+            return;
+        }
+        signWithMethod("Prova conferma identità",
+                payload.getBytes(StandardCharsets.UTF_8), method, alias,
                 new SignCallback() {
                     @Override
-                    public void onSigned(String signatureBase64) {
-                        toast("Impronta OK: firma generata sul telefono ✓");
+                    public void onSigned(String signatureBase64,
+                                         String authMethod) {
+                        deleteKeyAlias(alias);
+                        toast(methodLabel(authMethod)
+                                + " OK: firma generata sul telefono ✓");
                     }
 
                     @Override
                     public void onError(String message,
                                         boolean userCancelled) {
+                        deleteKeyAlias(alias);
                         toast(message);
                     }
                 });
@@ -1137,7 +1565,7 @@ public class MainActivity extends Activity {
      * Stato backend Habix Shortcuts + shortcut disponibili, e
      * aggiornamento dei widget. Backend assente o rete giù: lo dice
      * onestamente e mostra gli ultimi dati noti, senza disturbare
-     * abbinamento, impronta e aggiornamenti.
+     * abbinamento, conferma identità e aggiornamenti.
      */
     private void refreshWidgetSection() {
         if (widgetStatus == null) {
@@ -1225,7 +1653,7 @@ public class MainActivity extends Activity {
                             .append(steps == 1 ? " passo" : " passi");
                 }
                 if (item.optBoolean("requires_fingerprint", false)) {
-                    line.append(" · impronta richiesta");
+                    line.append(" · conferma identità richiesta");
                 }
                 TextView row = text(line.toString(), 14, TEXT, false);
                 LinearLayout.LayoutParams lp =

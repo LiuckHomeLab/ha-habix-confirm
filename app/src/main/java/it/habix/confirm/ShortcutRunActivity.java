@@ -21,9 +21,9 @@ import org.json.JSONObject;
 
 /**
  * Esecuzione shortcut dal widget: card trasparente sopra la home con
- * passi e stato live (poll ogni secondo). Se serve l'impronta si apre
+ * passi e stato live (poll ogni secondo). Se serve la conferma identità si apre
  * il prompt esistente di Habix Confirm (deep link challenge) e poi si
- * torna qui: annullando l'impronta il server segna denied e nessun
+ * torna qui: annullando la conferma il server segna denied e nessun
  * passo parte. Successo: chiusura automatica breve; errore: resta
  * aperta con esito chiaro e pulsante Chiudi.
  */
@@ -183,7 +183,7 @@ public class ShortcutRunActivity extends Activity {
         }).start();
     }
 
-    /** Prompt impronta esistente: ConfirmActivity trasparente sopra
+    /** Prompt identità esistente: ConfirmActivity trasparente sopra
      *  questa card; a conferma/annullamento si chiude e il poll qui
      *  sotto vede running oppure denied. */
     private void launchFingerprint(String challengeId) {
@@ -193,7 +193,7 @@ public class ShortcutRunActivity extends Activity {
         }
         fingerprintLaunched = true;
         fingerprintChallengeId = challengeId;
-        setState("Conferma con l'impronta per partire. "
+        setState("Conferma la tua identità per partire. "
                 + "Se annulli, non parte niente.", Ui.MUTED);
         Intent intent = new Intent(Intent.ACTION_VIEW,
                 Uri.parse("habixconfirm://challenge/"
@@ -202,7 +202,7 @@ public class ShortcutRunActivity extends Activity {
         try {
             startActivity(intent);
         } catch (Exception e) {
-            showFinal("Prompt impronta non avviato: " + e.getMessage(),
+            showFinal("Prompt identità non avviato: " + e.getMessage(),
                     false);
         }
     }
@@ -274,7 +274,7 @@ public class ShortcutRunActivity extends Activity {
             if (!challengeId.isEmpty() && !fingerprintLaunched) {
                 launchFingerprint(challengeId);
             } else {
-                setState("In attesa dell'impronta… "
+                setState("In attesa della conferma identità… "
                         + "Se annulli, non parte niente.", Ui.MUTED);
             }
             schedulePoll(POLL_MS);
@@ -299,7 +299,7 @@ public class ShortcutRunActivity extends Activity {
                     + "Controlla i passi qui sopra." : message, false);
         } else if ("denied".equals(state)) {
             showFinal(message.isEmpty()
-                    ? "Impronta annullata: nessuno passo eseguito."
+                    ? "Conferma annullata: nessuno passo eseguito."
                     : message, false);
         } else if ("expired".equals(state)) {
             showFinal(message.isEmpty()

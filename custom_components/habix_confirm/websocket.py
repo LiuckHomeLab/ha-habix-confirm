@@ -2,7 +2,7 @@
 
 Pannello per tutti gli utenti, non solo admin: ognuno scarica l'app,
 genera da solo il codice di abbinamento per il proprio utente e
-gestisce (prova, rinomina, revoca) solo i propri telefoni. Nessun
+gestisce (prova identità, rinomina, revoca) solo i propri telefoni. Nessun
 comando restituisce o tocca dispositivi di un altro utente; i servizi
 admin (codice per altri, revoca qualsiasi) restano separati.
 """
@@ -71,10 +71,18 @@ def _handler(method: str):
                         "Nessun telefono abbinato: abbinalo prima")
                 if device_id is not None and device_id not in own:
                     raise ConfirmError("Telefono non trovato")
+                methods = next(
+                    (d["auth_methods"] for d in
+                     manager.devices_for_user(user.id)
+                     if device_id is None
+                     or d["device_id"] == device_id), [])
+                how = ("con il PIN del telefono"
+                       if methods == ["device_credential"]
+                       else "con l'impronta")
                 challenge = manager.create_challenge(
                     action_id="habix_confirm.test",
-                    title="Prova impronta",
-                    description="Conferma con l'impronta per verificare "
+                    title="Prova conferma identità",
+                    description=f"Conferma {how} per verificare "
                                 "che Habix Confirm funzioni.",
                     data={},
                     device_id=device_id,
@@ -84,9 +92,10 @@ def _handler(method: str):
                     raise ConfirmError("Telefono non abbinato")
                 result = {"challenge_id": challenge["challenge_id"]}
             elif method == "test_result":
-                state = manager.challenge_state(
+                outcome = manager.challenge_result(
                     user.id, payload.get("challenge_id") or "")
-                result = {"state": state or "expired"}
+                result = outcome or {"state": "expired",
+                                     "auth_method": None}
             else:  # pragma: no cover
                 raise ConfirmError("Comando sconosciuto")
         except ConfirmError as err:

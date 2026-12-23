@@ -1,8 +1,8 @@
-// Habix Confirm Panel v0.1.6
+// Habix Confirm Panel v0.1.7
 // Pannello utente per tutti (non solo admin), voce "Habix Confirm"
 // sempre visibile in barra laterale: ognuno scarica l'app Android,
 // abbina il proprio telefono con codice monouso generato da solo e
-// gestisce solo i propri telefoni (prova impronta, rinomina, revoca).
+// gestisce solo i propri telefoni (prova identità, rinomina, revoca).
 // Permessi lato server: nessun dato di altri utenti arriva qui.
 const esc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -316,13 +316,18 @@ class HabixConfirmPanel extends HTMLElement {
   }
 
   // ---------------------------------------------------------- abbinamento
-  async _startPairing() {
+  async _startPairing(purpose = "pair", deviceId = null) {
     const knownIds = new Set(this._devices().map((d) => d.device_id));
+    const knownMethods = new Map(this._devices().map(
+      (d) => [d.device_id, (d.auth_methods || []).join(",")]));
     const { code, expires_in } = await this._ws("pairing_code");
     this._pair = {
       code,
       expiresAt: Date.now() + (expires_in || 600) * 1000,
       knownIds,
+      knownMethods,
+      purpose,
+      deviceId,
     };
     this._view = "pair";
     this._render();
@@ -363,6 +368,19 @@ class HabixConfirmPanel extends HTMLElement {
       try {
         await this._refresh();
       } catch (_) { return; }
+      if (this._pair.purpose === "activate") {
+        const changed = this._devices().find((d) =>
+          d.device_id === this._pair.deviceId &&
+          (d.auth_methods || []).join(",") !==
+            this._pair.knownMethods.get(d.device_id));
+        if (changed) {
+          this._stopPairTimers();
+          this._pair = null;
+          this._view = "active";
+          this._say(`Metodo aggiornato: ${this._methodLabel(changed)}`);
+        }
+        return;
+      }
       const fresh = this._devices().find(
         (d) => !this._pair.knownIds.has(d.device_id));
       if (fresh) {
@@ -379,7 +397,25 @@ class HabixConfirmPanel extends HTMLElement {
     this._view = this._devices().length ? "active" : "activate";
   }
 
-  // ---------------------------------------------------------- prova impronta
+  _methodLabel(device) {
+    const methods = device.auth_methods || ["biometric"];
+    if (methods.includes("device_credential"))
+      return "PIN del telefono";
+    return "Impronta";
+  }
+  _methodNote(device) {
+    const methods = device.auth_methods || ["biometric"];
+    if (methods.includes("device_credential"))
+      return "Conferma con PIN, segno o password del telefono. " +
+        "Se registri un'impronta, genera un codice qui e attiva " +
+        "l'impronta nell'app: il PIN verrà sostituito.";
+    return "Conferma solo con impronta. Se questo telefono non ha " +
+      "impronta disponibile ma ha PIN/segno/password, genera un " +
+      "codice qui e attiva il PIN nell'app: la chiave impronta " +
+      "verrà sostituita, mai in silenzio.";
+  }
+
+  // ------------------------------------------------- prova identità
   async _test(deviceId) {
     const { challenge_id } = await this._ws(
       "test", deviceId ? { device_id: deviceId } : {});
@@ -388,13 +424,13 @@ class HabixConfirmPanel extends HTMLElement {
     // prompt automatico, a conferma/annullamento si chiude e torna qui.
     const isAndroid = /Android/i.test(navigator.userAgent || "");
     if (isAndroid && challenge_id) {
-      this._say("Apro Habix Confirm: conferma con l'impronta");
+      this._say("Apro Habix Confirm: conferma la tua identità");
       window.location.href =
         `intent://challenge/${challenge_id}` +
         "#Intent;scheme=habixconfirm;package=it.habix.confirm;end";
     } else {
-      this._say("Apri Habix Confirm sul telefono e conferma con " +
-        "l'impronta");
+      this._say("Apri Habix Confirm sul telefono e conferma la " +
+        "tua identità");
     }
     const deadline = Date.now() + 95000;
     while (Date.now() < deadline) {
@@ -409,11 +445,13 @@ class HabixConfirmPanel extends HTMLElement {
         };
         document.addEventListener("visibilitychange", onVis);
       });
-      const { state } = await this._ws(
+      const { state, auth_method } = await this._ws(
         "test_result", { challenge_id });
       if (state === "approved") {
         await this._refresh();
-        this._say("Impronta riconosciuta: tutto funziona");
+        this._say(auth_method === "device_credential"
+          ? "PIN riconosciuto: tutto funziona"
+          : "Impronta riconosciuta: tutto funziona");
         return;
       }
       if (state === "denied")
@@ -453,7 +491,11 @@ class HabixConfirmPanel extends HTMLElement {
       if (act === "retry") { this._view = "loading"; this._render();
         await this._load(); }
       else if (act === "pair") await this._startPairing();
-      else if (act === "pair-new") await this._startPairing();
+      else if (act === "activate-method")
+        await this._startPairing("activate", deviceId);
+      else if (act === "pair-new")
+        await this._startPairing(this._pair?.purpose || "pair",
+          this._pair?.deviceId || null);
       else if (act === "pair-back") { this._leavePairing(); this._render(); }
       else if (act === "manage") { this._view = "manage"; this._render(); }
       else if (act === "active") { this._view = "active"; this._render(); }
@@ -503,8 +545,11 @@ class HabixConfirmPanel extends HTMLElement {
           { day: "numeric", month: "long" });
     const time = when.toLocaleTimeString("it-IT",
       { hour: "2-digit", minute: "2-digit" });
+    const method = device.last_auth_method === "device_credential"
+      ? " · PIN telefono"
+      : device.last_auth_method === "biometric" ? " · impronta" : "";
     return `${day} ${time}` +
-      (device.last_action ? ` · ${device.last_action}` : "");
+      (device.last_action ? ` · ${device.last_action}` : "") + method;
   }
   _downloadBtn(label) {
     const url = this._status?.apk_url || "";
@@ -517,9 +562,10 @@ class HabixConfirmPanel extends HTMLElement {
     return `
       <div class="hero">
         <div class="hero-print">${printSvg(58, "#CFE6EE", 1.45)}</div>
-        <h2>Conferma con l'impronta</h2>
+        <h2>Conferma la tua identità</h2>
         <p>Sblocca <b>Key Vault</b> e conferma le azioni importanti
-        toccando il sensore del telefono, senza scrivere codici.</p>
+        con l'impronta oppure, se il telefono non ce l'ha, con il
+        suo PIN/segno/password.</p>
       </div>
       <div class="card">
         <h3>Attivala in 3 passi</h3>
@@ -563,8 +609,12 @@ class HabixConfirmPanel extends HTMLElement {
       <div class="card code-card">
         <span class="pill pill-amber" id="pair-pill">
           <span class="pulse-dot"></span>In attesa del telefono…</span>
-        <p class="muted">Apri Habix Confirm sul telefono e inserisci
-        questo codice:</p>
+        <p class="muted">${pair?.purpose === "activate"
+          ? "Apri Habix Confirm sul telefono già abbinato, nella " +
+            "sezione Conferma identità inserisci questo codice e " +
+            "tocca Attiva:"
+          : "Apri Habix Confirm sul telefono e inserisci questo " +
+            "codice:"}</p>
         <div class="code">${esc(pretty)}</div>
         <div class="countdown">Scade tra
           <span class="t" id="pair-countdown">${countdown}</span></div>
@@ -601,12 +651,18 @@ class HabixConfirmPanel extends HTMLElement {
             <span class="v">${this._dateText(device.created_at)}</span></div>
           <div class="kv"><span class="k">Ultima conferma</span>
             <span class="v">${esc(this._lastText(device))}</span></div>
+          <div class="kv"><span class="k">Metodo consentito</span>
+            <span class="v">${esc(this._methodLabel(device))}</span></div>
           <div class="kv"><span class="k">App</span>
             <span class="v">aggiornamenti dentro l'app</span></div>
         </div>
+        <p class="muted">${esc(this._methodNote(device))}</p>
+        <button class="btn ghost" data-act="activate-method"
+          data-device="${esc(device.device_id)}">
+          Genera codice per cambiare metodo</button>
         <button class="btn secondary" data-act="test"
           data-device="${esc(device.device_id)}">
-          ${printSvg(20, "#fff", 1.8)}Prova impronta ora</button>
+          ${printSvg(20, "#fff", 1.8)}Prova conferma ora</button>
       </div>`;
   }
   _activeHtml() {
@@ -620,11 +676,12 @@ class HabixConfirmPanel extends HTMLElement {
         <h3>Come funziona</h3>
         <ul class="how">
           <li><span class="ic">${printSvg(16, "#6FA8BB", 2)}</span>
-            Quando serve una conferma, la richiesta di impronta compare
-            sopra la pagina di Home Assistant.</li>
+            Quando serve una conferma, la richiesta compare sopra la
+            pagina di Home Assistant: impronta, oppure PIN del
+            telefono se l'impronta non è disponibile.</li>
           <li><span class="ic">${CHECK_SVG}</span>
-            Confermi o annulli con il dito e torni subito alla pagina,
-            senza aprire altre app.</li>
+            Confermi o annulli e torni subito alla pagina, senza
+            aprire altre app.</li>
         </ul>
       </div>
       <p class="note">Gli aggiornamenti dell'app arrivano dentro
@@ -643,7 +700,8 @@ class HabixConfirmPanel extends HTMLElement {
           <div class="grow">
             <h3>${esc(device.device_name)}</h3>
             <span class="pill pill-green">${CHECK_SVG}Attivo ·
-              abbinato il ${this._dateText(device.created_at)}</span>
+              ${esc(this._methodLabel(device))} · abbinato il
+              ${this._dateText(device.created_at)}</span>
           </div>
         </div>
         ${renaming ? `
@@ -683,8 +741,8 @@ class HabixConfirmPanel extends HTMLElement {
           <div class="grab"></div>
           <div class="danger-ico">${PHONE_SVG}</div>
           <h2>Revocare ${esc(device.device_name)}?</h2>
-          <p>Questo telefono <b>non potrà più confermare</b> con
-          l'impronta. Key Vault e allarme torneranno a chiederti il
+          <p>Questo telefono <b>non potrà più confermare</b> la tua
+          identità. Key Vault e allarme torneranno a chiederti il
           codice, finché non abbini di nuovo un telefono.</p>
           <div class="stack">
             <button class="btn red-solid" data-act="revoke-confirm">
@@ -722,7 +780,7 @@ class HabixConfirmPanel extends HTMLElement {
           <ha-menu-button></ha-menu-button>
           <div class="logo">${printSvg(26, "#fff")}</div>
           <div class="brand"><b>Habix Confirm</b>
-            <small>Conferma con impronta${name
+            <small>Impronta o PIN telefono${name
               ? ` · ${esc(name)}` : ""}</small></div>
         </header>
         ${this._error && this._view !== "error"
@@ -914,6 +972,6 @@ class HabixConfirmPanel extends HTMLElement {
     }`;
   }
 }
-const PANEL_TAG = "habix-confirm-panel-0-1-6";
+const PANEL_TAG = "habix-confirm-panel-0-1-7";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, HabixConfirmPanel);

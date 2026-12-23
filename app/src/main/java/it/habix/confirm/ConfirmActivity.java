@@ -13,11 +13,11 @@ import org.json.JSONObject;
  * Apertura da Home Assistant (deep link pannello o notifica):
  * activity trasparente sopra la pagina HA, che resta visibile
  * dietro. Nessuna interfaccia Habix Confirm: arriva solo il
- * prompt impronta, poi chiusura totale e ritorno a HA, sia a
+ * prompt identità, poi chiusura totale e ritorno a HA, sia a
  * conferma sia ad annullamento/rifiuto.
  *
  * L'apertura a mano dall'icona usa MainActivity con UI normale
- * (abbinamento, aggiornamenti, prova impronta).
+ * (abbinamento, aggiornamenti, prova conferma).
  */
 public class ConfirmActivity extends MainActivity {
 
@@ -54,7 +54,7 @@ public class ConfirmActivity extends MainActivity {
     }
 
     /**
-     * Errore (rete, blocco impronta, chiave non valida): avviso
+     * Errore (rete, metodo non disponibile, chiave non valida): avviso
      * breve sopra HA, rifiuto in HA se c'è una richiesta da
      * chiudere, poi chiusura totale. Niente UI da gestire.
      */
@@ -81,7 +81,7 @@ public class ConfirmActivity extends MainActivity {
     @Override
     public void onBackPressed() {
         if (promptShowing) {
-            // Il prompt impronta gestisce da solo l'annullamento:
+            // Il prompt identità gestisce da solo l'annullamento:
             // non chiudere l'activity sotto il prompt.
             return;
         }

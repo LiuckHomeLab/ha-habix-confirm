@@ -1,7 +1,7 @@
 """Costanti Habix Confirm."""
 
 DOMAIN = "habix_confirm"
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 EVENT_CONFIRMED = "habix_confirm_confirmed"
 EVENT_DENIED = "habix_confirm_denied"
 PAIRING_TTL_SECONDS = 600
@@ -25,3 +25,10 @@ APP_APK_URL = (
     "https://raw.githubusercontent.com/LiuckHomeLab/ha-habix-confirm"
     f"/main/habix-confirm-{APP_VERSION}.apk"
 )
+
+# Metodi di conferma identità registrati per telefono. Un telefono
+# ha un solo metodo attivo: impronta forte se disponibile, altrimenti
+# PIN/segno/password del telefono. Cambiarlo richiede un codice HA.
+AUTH_BIOMETRIC = "biometric"
+AUTH_DEVICE_CREDENTIAL = "device_credential"
+AUTH_METHODS = (AUTH_BIOMETRIC, AUTH_DEVICE_CREDENTIAL)

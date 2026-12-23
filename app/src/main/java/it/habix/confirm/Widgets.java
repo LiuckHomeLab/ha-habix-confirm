@@ -374,7 +374,7 @@ final class Widgets {
             if (sb.length() > 0) {
                 sb.append(" · ");
             }
-            sb.append("impronta richiesta");
+            sb.append("conferma identità richiesta");
         }
         return sb.toString();
     }

@@ -244,7 +244,7 @@ public class WidgetConfigureActivity extends Activity {
             if (sub.length() > 0) {
                 sub.append(" · ");
             }
-            sub.append("impronta richiesta");
+            sub.append("conferma identità richiesta");
         }
         if (sub.length() > 0) {
             texts.addView(Ui.text(this, sub.toString(), 13,

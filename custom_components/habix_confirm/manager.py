@@ -1,8 +1,11 @@
 """Logica Habix Confirm: abbinamento, sfide monouso, verifica firma.
 
-Il telefono firma con chiave privata Android Keystore legata all'impronta;
-qui si verifica solo la firma ECDSA P-256/SHA-256 con la chiave pubblica
-registrata. Nessun codice segreto (allarme/vault) passa dal telefono.
+Il telefono firma con una chiave privata Android Keystore legata al
+metodo registrato: impronta forte oppure, solo se l'impronta non è
+disponibile, PIN/segno/password del telefono. Chiavi separate per
+metodo: HA verifica la firma con la chiave del metodo dichiarato,
+quindi il metodo nell'audit è provato dalla chiave, non creduto al
+client. Nessun codice segreto (allarme/vault) passa dal telefono.
 """
 
 from __future__ import annotations
@@ -25,7 +28,10 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from .const import CHALLENGE_TTL_SECONDS, DOMAIN, PAIRING_TTL_SECONDS
+from .const import (
+    AUTH_BIOMETRIC, AUTH_METHODS,
+    CHALLENGE_TTL_SECONDS, DOMAIN, PAIRING_TTL_SECONDS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,6 +69,44 @@ def verify_signature(public_key_b64: str, payload: bytes, signature_b64: str) ->
         return True
     except (InvalidSignature, ValueError, TypeError):
         return False
+
+
+def sanitize_capabilities(data: Any) -> dict[str, Any]:
+    """Capacità dichiarate dall'app, ridotte a valori noti e innocui.
+
+    Servono solo a mostrare nel pannello cosa il telefono aveva al
+    momento dell'abbinamento/attivazione: la policy vera è la chiave
+    registrata in ``auth_keys``, mai questa dichiarazione.
+    """
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, Any] = {}
+    status = data.get("biometric_status")
+    if status in ("available", "none_enrolled", "no_hardware",
+                  "unavailable", "unknown"):
+        out["biometric_status"] = status
+    for key in ("device_credential_available",):
+        if isinstance(data.get(key), bool):
+            out[key] = data[key]
+    app_version = data.get("app_version")
+    if isinstance(app_version, str) and re.fullmatch(
+            r"[0-9]+(\.[0-9]+){0,3}", app_version):
+        out["app_version"] = app_version
+    return out
+
+
+def auth_methods_of(device: dict[str, Any]) -> list[str]:
+    """Metodi consentiti per un telefono, dalle chiavi registrate.
+
+    I telefoni abbinati prima del fallback PIN hanno solo
+    ``public_key``: è la chiave impronta storica, quindi il metodo
+    resta biometrico finché l'utente non attiva esplicitamente il
+    PIN con un codice generato in HA.
+    """
+    keys = device.get("auth_keys")
+    if isinstance(keys, dict) and keys:
+        return [m for m in AUTH_METHODS if keys.get(m)]
+    return [AUTH_BIOMETRIC] if device.get("public_key") else []
 
 
 def _slug(value: Any) -> str:
@@ -142,6 +186,29 @@ class HabixConfirmManager:
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
         self.devices = data.get("devices", {})
+        for device in self.devices.values():
+            self._normalize_device(device)
+
+    @staticmethod
+    def _normalize_device(device: dict[str, Any]) -> None:
+        keys = device.get("auth_keys")
+        if not isinstance(keys, dict) or not keys:
+            # Telefono storico: public_key è la chiave impronta.
+            device["auth_keys"] = (
+                {AUTH_BIOMETRIC: device["public_key"]}
+                if device.get("public_key") else {})
+        else:
+            device["auth_keys"] = {
+                method: key for method, key in keys.items()
+                if method in AUTH_METHODS and isinstance(key, str) and key}
+        # public_key resta solo come alias legacy della chiave impronta:
+        # un telefono solo-PIN non deve sembrare biometrico a una
+        # versione vecchia dell'integrazione.
+        device["public_key"] = device["auth_keys"].get(AUTH_BIOMETRIC, "")
+        device["auth_capabilities"] = sanitize_capabilities(
+            device.get("auth_capabilities"))
+        if device.get("last_auth_method") not in AUTH_METHODS:
+            device.pop("last_auth_method", None)
 
     async def _async_save(self) -> None:
         await self._store.async_save({"devices": self.devices})
@@ -161,29 +228,79 @@ class HabixConfirmManager:
         }
         return code
 
+    @staticmethod
+    def _valid_public_key(public_key_b64: Any) -> bool:
+        if not isinstance(public_key_b64, str) or not public_key_b64:
+            return False
+        try:
+            key = serialization.load_der_public_key(
+                base64.b64decode(public_key_b64, validate=True))
+        except (ValueError, TypeError):
+            return False
+        return isinstance(key, ec.EllipticCurvePublicKey)
+
     async def async_pair(
-        self, code: str, device_name: str, public_key_b64: str
-    ) -> dict[str, str] | None:
+        self, code: str, device_name: str, public_key_b64: str,
+        auth_method: str = AUTH_BIOMETRIC,
+        capabilities: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        # App vecchia senza auth_method: chiave impronta storica.
+        if auth_method not in AUTH_METHODS:
+            return None
         entry = self._pairing.pop(_hash(code or ""), None)
         if not entry or entry["expires_at"] < time.time():
             return None
-        try:
-            key = serialization.load_der_public_key(base64.b64decode(public_key_b64))
-        except (ValueError, TypeError):
-            return None
-        if not isinstance(key, ec.EllipticCurvePublicKey):
+        if not self._valid_public_key(public_key_b64):
             return None
         device_id = uuid.uuid4().hex
         token = secrets.token_urlsafe(32)
-        self.devices[device_id] = {
+        device = {
             "user_id": entry["user_id"],
             "device_name": device_name or "Telefono",
-            "public_key": public_key_b64,
+            "auth_keys": {auth_method: public_key_b64},
+            "auth_capabilities": sanitize_capabilities(capabilities),
             "token_hash": _hash(token),
             "created_at": int(time.time()),
         }
+        self._normalize_device(device)
+        self.devices[device_id] = device
         await self._async_save()
-        return {"device_id": device_id, "device_token": token}
+        return {"device_id": device_id, "device_token": token,
+                "auth_methods": [auth_method]}
+
+    async def async_activate_auth_method(
+        self, device_id: str, code: str, public_key_b64: str,
+        auth_method: str,
+        capabilities: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Cambia il metodo di un telefono già abbinato.
+
+        Serve un codice monouso generato in HA dallo stesso utente:
+        passare da impronta a PIN (o viceversa) è una scelta
+        esplicita autorizzata in HA, mai una migrazione silenziosa
+        decisa dal telefono. Il nuovo metodo sostituisce il vecchio:
+        un telefono con impronta non conserva anche una chiave PIN
+        più debole.
+        """
+        device = self.devices.get(device_id)
+        if not device or auth_method not in AUTH_METHODS:
+            return None
+        entry = self._pairing.pop(_hash(code or ""), None)
+        if not entry or entry["expires_at"] < time.time() \
+                or entry["user_id"] != device["user_id"]:
+            return None
+        if not self._valid_public_key(public_key_b64):
+            return None
+        device["auth_keys"] = {auth_method: public_key_b64}
+        device["auth_capabilities"] = sanitize_capabilities(capabilities)
+        device.pop("last_auth_method", None)
+        self._normalize_device(device)
+        # Le sfide pendenti erano per la vecchia chiave: chiudile.
+        self.challenges = {
+            cid: ch for cid, ch in self.challenges.items()
+            if ch["device_id"] != device_id}
+        await self._async_save()
+        return {"ok": True, "auth_methods": [auth_method]}
 
     async def async_revoke(self, device_id: str) -> bool:
         if self.devices.pop(device_id, None) is None:
@@ -208,6 +325,10 @@ class HabixConfirmManager:
                 "created_at": device.get("created_at"),
                 "last_confirmed_at": device.get("last_confirmed_at"),
                 "last_action": device.get("last_action"),
+                "auth_methods": auth_methods_of(device),
+                "auth_capabilities": sanitize_capabilities(
+                    device.get("auth_capabilities")),
+                "last_auth_method": device.get("last_auth_method"),
             })
         out.sort(key=lambda d: d["created_at"] or 0)
         return out
@@ -242,6 +363,20 @@ class HabixConfirmManager:
             return outcome["state"]
         return None
 
+    def challenge_result(
+        self, user_id: str, challenge_id: str
+    ) -> dict[str, Any] | None:
+        """Esito + metodo verificato, solo per l'utente proprietario."""
+        self._purge_expired()
+        challenge = self.challenges.get(challenge_id)
+        if challenge and challenge["user_id"] == user_id:
+            return {"state": "pending", "auth_method": None}
+        outcome = self._outcomes.get(challenge_id)
+        if outcome and outcome["user_id"] == user_id:
+            return {"state": outcome["state"],
+                    "auth_method": outcome.get("auth_method")}
+        return None
+
     def _record_outcome(self, challenge: dict[str, Any], state: str) -> None:
         now = time.time()
         self._outcomes = {
@@ -251,6 +386,7 @@ class HabixConfirmManager:
         self._outcomes[challenge["challenge_id"]] = {
             "state": state,
             "user_id": challenge["user_id"],
+            "auth_method": challenge.get("auth_method"),
             "at": now,
         }
 
@@ -315,6 +451,9 @@ class HabixConfirmManager:
             )
         if device_id not in self.devices:
             return None
+        auth_methods = auth_methods_of(self.devices[device_id])
+        if not auth_methods:
+            return None
         challenge = {
             "challenge_id": uuid.uuid4().hex,
             "device_id": device_id,
@@ -327,6 +466,7 @@ class HabixConfirmManager:
             "nonce": secrets.token_hex(32),
             "expires_at": int(time.time()) + CHALLENGE_TTL_SECONDS,
             "notify": bool(notify),
+            "auth_methods": auth_methods,
         }
         self.challenges[challenge["challenge_id"]] = challenge
         # La notifica parte sempre da qui: anche chi crea la sfida dal
@@ -368,7 +508,7 @@ class HabixConfirmManager:
                 {
                     "title": challenge["title"],
                     "message": challenge["description"]
-                    or "Tocca per confermare con l'impronta",
+                    or "Tocca per confermare la tua identità",
                     "data": {
                         "clickAction": deep_link,
                         "url": deep_link,
@@ -431,31 +571,48 @@ class HabixConfirmManager:
         keys = ("challenge_id", "action_id", "title", "description",
                 "context_hash", "nonce", "expires_at")
         return [
-            {key: ch[key] for key in keys}
+            {**{key: ch[key] for key in keys},
+             "auth_methods": list(ch.get("auth_methods")
+                                  or auth_methods_of(
+                                      self.devices.get(device_id, {})))}
             for ch in self.challenges.values()
             if ch["device_id"] == device_id
         ]
 
     def respond(
-        self, device_id: str, challenge_id: str, signature_b64: str
+        self, device_id: str, challenge_id: str, signature_b64: str,
+        auth_method: str = AUTH_BIOMETRIC,
     ) -> dict[str, Any] | None:
-        """Verifica la firma; restituisce la sfida solo se valida e monouso."""
+        """Verifica la firma; restituisce la sfida solo se valida e monouso.
+
+        Il metodo dichiarato deve corrispondere a una chiave
+        registrata per quel telefono e la firma deve verificare con
+        quella chiave: una firma PIN non può spacciarsi per impronta
+        e viceversa. App vecchia senza metodo = impronta storica.
+        """
         self._purge_expired()
         challenge = self.challenges.get(challenge_id)
         if not challenge or challenge["device_id"] != device_id:
             return None
         device = self.devices.get(device_id)
-        if not device:
+        if not device or auth_method not in AUTH_METHODS:
             return None
-        if not verify_signature(
-            device["public_key"], canonical_payload(challenge), signature_b64
+        if auth_method not in (challenge.get("auth_methods")
+                               or auth_methods_of(device)):
+            return None
+        self._normalize_device(device)
+        public_key = device["auth_keys"].get(auth_method)
+        if not public_key or not verify_signature(
+            public_key, canonical_payload(challenge), signature_b64
         ):
             return None
+        challenge["auth_method"] = auth_method
         del self.challenges[challenge_id]
         self._record_outcome(challenge, "approved")
-        # Ultima conferma per il pannello utente.
+        # Ultima conferma e metodo verificato per pannello/audit.
         device["last_confirmed_at"] = int(time.time())
         device["last_action"] = challenge["title"]
+        device["last_auth_method"] = auth_method
         if self.hass is not None:
             self.hass.async_create_task(self._async_save())
         self._schedule_clear_notification(challenge)

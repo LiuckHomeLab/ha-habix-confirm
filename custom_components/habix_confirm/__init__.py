@@ -1,4 +1,4 @@
-"""Habix Confirm: conferma generica con impronta per Home Assistant."""
+"""Habix Confirm: conferma identità dal telefono per Home Assistant."""
 
 from __future__ import annotations
 
@@ -77,6 +77,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN] = manager
 
     hass.http.register_view(PairView())
+    hass.http.register_view(AuthKeyView())
     hass.http.register_view(PendingView())
     hass.http.register_view(RespondView())
     hass.http.register_view(RejectView())
@@ -162,10 +163,46 @@ class PairView(_BaseView):
             body.get("code", ""),
             body.get("device_name", ""),
             body.get("public_key", ""),
+            body.get("auth_method", "biometric"),
+            body.get("capabilities"),
         )
         if result is None:
             return self.json({"error": "Codice non valido o scaduto"}, 403)
         _LOGGER.info("Habix Confirm: nuovo dispositivo abbinato")
+        return self.json(result)
+
+
+class AuthKeyView(_BaseView):
+    """Attiva/cambia metodo su telefono già abbinato.
+
+    Richiede token del telefono E codice monouso generato in HA
+    dallo stesso utente: il telefono da solo non può indebolire il
+    proprio metodo da impronta a PIN.
+    """
+
+    url = "/api/habix_confirm/auth-key"
+    name = "api:habix_confirm:auth_key"
+
+    async def post(self, request: web.Request) -> web.Response:
+        found = self._device(request)
+        if not found:
+            return self.json({"error": "Dispositivo non autorizzato"}, 401)
+        device_id, _ = found
+        body: dict[str, Any] = await request.json()
+        result = await _manager(
+            request.app["hass"]).async_activate_auth_method(
+                device_id,
+                body.get("code", ""),
+                body.get("public_key", ""),
+                body.get("auth_method", ""),
+                body.get("capabilities"),
+            )
+        if result is None:
+            return self.json(
+                {"error": "Codice non valido o scaduto"}, 403)
+        _LOGGER.info(
+            "Habix Confirm: metodo di conferma aggiornato per un "
+            "telefono (%s)", result["auth_methods"][0])
         return self.json(result)
 
 
@@ -194,7 +231,9 @@ class RespondView(_BaseView):
         body = await request.json()
         hass = request.app["hass"]
         challenge = _manager(hass).respond(
-            device_id, body.get("challenge_id", ""), body.get("signature", "")
+            device_id, body.get("challenge_id", ""),
+            body.get("signature", ""),
+            body.get("auth_method", "biometric"),
         )
         if challenge is None:
             _LOGGER.warning("Habix Confirm: firma non valida o sfida scaduta")
@@ -204,9 +243,12 @@ class RespondView(_BaseView):
             "device_id": device_id,
             "device_name": device["device_name"],
             "user_id": challenge["user_id"],
+            # Metodo provato dalla chiave che ha firmato, per audit.
+            "auth_method": challenge.get("auth_method"),
             "data": challenge["data"],
         })
-        return self.json({"ok": True})
+        return self.json({"ok": True,
+                          "auth_method": challenge.get("auth_method")})
 
 
 class RejectView(_BaseView):
@@ -227,6 +269,9 @@ class RejectView(_BaseView):
             "action_id": challenge["action_id"],
             "device_id": device_id,
             "user_id": challenge["user_id"],
+            # Metodo provato dalla chiave che ha firmato, per audit.
+            "auth_method": challenge.get("auth_method"),
             "data": challenge["data"],
         })
-        return self.json({"ok": True})
+        return self.json({"ok": True,
+                          "auth_method": challenge.get("auth_method")})

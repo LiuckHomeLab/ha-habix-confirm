@@ -8,7 +8,7 @@ create_pairing_code:
       selector:
         text:
 request:
-  name: Richiedi conferma con impronta
+  name: Richiedi conferma identità
   description: Crea una sfida monouso; alla conferma verificata parte l'evento habix_confirm_confirmed.
   fields:
     action_id:

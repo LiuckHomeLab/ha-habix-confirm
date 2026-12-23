@@ -118,3 +118,24 @@ Consiglio B per non indebolire il modello attuale del vault.
   serve ok di Luca, poi repo `ha-habix-confirm` + catalogo Habix.
 - Da provare sul telefono reale: abbinamento, firma con impronta,
   deep link da notifica Companion, revoca.
+
+
+## Aggiornamento: fallback PIN del telefono
+
+Un telefono ha un solo metodo attivo, con chiavi Keystore separate:
+
+- impronta forte disponibile → chiave `AUTH_BIOMETRIC_STRONG`, prompt
+  solo impronta, nessuna chiave PIN registrata;
+- impronta assente/non registrata e PIN/segno/password impostato →
+  chiave `AUTH_DEVICE_CREDENTIAL` (Android 11+, validità 0: PIN a
+  ogni firma), prompt solo PIN del telefono;
+- né impronta né PIN → nessuna conferma possibile finché l'utente
+  non imposta un metodo; l'app lo dice prima dell'abbinamento.
+
+HA registra il metodo consentito per telefono e verifica la firma
+con la chiave di quel metodo: `auth_method` in evento/audit è quindi
+provato dalla chiave, non dichiarato dal client. Cambiare metodo su
+telefono già abbinato richiede token del telefono **e** codice
+monouso generato in HA dallo stesso utente, e sostituisce la chiave
+precedente. I telefoni storici con sola `public_key` restano
+impronta: nessuna migrazione silenziosa a PIN.
