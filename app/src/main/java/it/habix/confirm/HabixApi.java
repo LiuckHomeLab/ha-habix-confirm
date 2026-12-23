@@ -17,7 +17,7 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * Client telefono per Habix Shortcuts (widget spesa + shortcut).
- * Usa lo stesso abbinamento di Habix Confirm: prefs "habix_confirm"
+ * Usa lo stesso abbinamento dell'app Habix Home Suite: prefs "habix_confirm"
  * con ha_url e device_token (Bearer). Nessuna credenziale nuova.
  */
 final class HabixApi {

@@ -72,7 +72,7 @@ final class Widgets {
     /** Nota di stato per widget/pannello: vuota se tutto aggiornato. */
     static String statusNote(Context ctx) {
         if (!HabixApi.isPaired(ctx)) {
-            return "Apri Habix Confirm e abbina il telefono.";
+            return "Apri Habix Home Suite e abbina il telefono.";
         }
         String error = HabixApi.prefs(ctx)
                 .getString(KEY_BOOTSTRAP_ERROR, "");
@@ -455,7 +455,7 @@ final class Widgets {
                     views.setTextViewText(subs[slot],
                             HabixApi.isPaired(ctx)
                                     ? "tocca per configurare"
-                                    : "Apri Habix Confirm");
+                                    : "Apri Habix Home Suite");
                     views.setViewVisibility(badges[slot], View.GONE);
                     views.setOnClickPendingIntent(cells[slot],
                             HabixApi.isPaired(ctx)
