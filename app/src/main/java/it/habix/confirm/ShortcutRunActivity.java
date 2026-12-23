@@ -22,7 +22,7 @@ import org.json.JSONObject;
 /**
  * Esecuzione shortcut dal widget: card trasparente sopra la home con
  * passi e stato live (poll ogni secondo). Se serve la conferma identità si apre
- * il prompt esistente di Habix Home Suite (deep link challenge) e poi si
+ * il prompt esistente di Habix Home (deep link challenge) e poi si
  * torna qui: annullando la conferma il server segna denied e nessun
  * passo parte. Successo: chiusura automatica breve; errore: resta
  * aperta con esito chiaro e pulsante Chiudi.
@@ -70,7 +70,7 @@ public class ShortcutRunActivity extends Activity {
             return;
         }
         if (!HabixApi.isPaired(this)) {
-            showFinal("Telefono non abbinato: apri Habix Home Suite "
+            showFinal("Telefono non abbinato: apri Habix Home "
                     + "e abbinalo a Home Assistant.", false);
             return;
         }

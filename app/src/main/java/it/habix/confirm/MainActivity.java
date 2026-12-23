@@ -57,7 +57,7 @@ import java.util.Enumeration;
 import java.util.concurrent.Executor;
 
 /**
- * Habix Home Suite - app telefono per Home Assistant.
+ * Habix Home - app telefono per Home Assistant.
  *
  * La chiave privata nasce nell'Android Keystore e non lascia mai il
  * telefono. Un solo metodo attivo per telefono: impronta forte se
@@ -375,7 +375,7 @@ public class MainActivity extends Activity {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         titlesLp.setMargins(dp(14), 0, 0, 0);
         titles.setLayoutParams(titlesLp);
-        titles.addView(text("Habix Home Suite", 24, TEXT, true));
+        titles.addView(text("Habix Home", 24, TEXT, true));
         titles.addView(text("Spesa, shortcut e conferma identità",
                 14, MUTED, false));
         header.addView(titles);
@@ -610,7 +610,7 @@ public class MainActivity extends Activity {
         });
         root.addView(unpair);
 
-        TextView footer = text("Habix Home Suite " + appVersionName()
+        TextView footer = text("Habix Home " + appVersionName()
                 + " · APK diretto Habix, aggiornamenti verificati per firma",
                 12, FAINT, false);
         footer.setGravity(Gravity.CENTER);
@@ -1046,7 +1046,7 @@ public class MainActivity extends Activity {
         String registered = registeredAuthMethod();
         String preferred = preferredAuthMethod();
         if (registered == null) {
-            cb.onError("Telefono non abbinato: apri Habix Home Suite "
+            cb.onError("Telefono non abbinato: apri Habix Home "
                     + "e abbinalo.", false);
             return;
         }
@@ -1060,7 +1060,7 @@ public class MainActivity extends Activity {
         if (!preferred.equals(registered)) {
             cb.onError("Metodo da aggiornare: ora è disponibile "
                     + methodLabel(preferred)
-                    + ". Apri Habix Home Suite, genera un codice nel "
+                    + ". Apri Habix Home, genera un codice nel "
                     + "pannello HA e attiva "
                     + methodLabel(preferred) + ".", false);
             return;
@@ -1083,7 +1083,7 @@ public class MainActivity extends Activity {
         String alias = registeredKeyAlias();
         if (!keyExists(alias)) {
             cb.onError("Chiave di conferma non disponibile: apri "
-                    + "Habix Home Suite e attiva di nuovo il metodo con "
+                    + "Habix Home e attiva di nuovo il metodo con "
                     + "un codice dal pannello HA.", false);
             return;
         }
@@ -1169,7 +1169,7 @@ public class MainActivity extends Activity {
                                         + "registra un'impronta oppure "
                                         + "imposta PIN/segno/password del "
                                         + "telefono, poi attiva il metodo "
-                                        + "in Habix Home Suite con un codice "
+                                        + "in Habix Home con un codice "
                                         + "dal pannello HA.", false);
                             } else if (code == BiometricPrompt
                                             .BIOMETRIC_ERROR_LOCKOUT
@@ -1404,7 +1404,7 @@ public class MainActivity extends Activity {
      * Richiesta conclusa (confermata, rifiutata o annullata): breve
      * conferma visiva, poi l'app si chiude proprio — rimossa anche
      * dalle recenti — e si torna a Home Assistant o all'app che era
-     * sotto, sia che Habix Home Suite sia stata aperta da deep link
+     * sotto, sia che Habix Home sia stata aperta da deep link
      * (pannello/notifica) sia a mano dall'icona.
      */
     protected void closeAndReturn(String message) {
@@ -1913,7 +1913,7 @@ public class MainActivity extends Activity {
                 pm.getPackageInfo(getPackageName(),
                         PackageManager.GET_SIGNING_CERTIFICATES));
         if (archiveCert == null || !archiveCert.equals(installedCert)) {
-            throw new Exception("Firma diversa da Habix Home Suite, APK scartato");
+            throw new Exception("Firma diversa da Habix Home, APK scartato");
         }
     }
 
@@ -1951,10 +1951,10 @@ public class MainActivity extends Activity {
     /** Installazione via PackageInstaller: conferma finale di sistema. */
     private void installApk(File apk) {
         if (!getPackageManager().canRequestPackageInstalls()) {
-            // Prima volta: Android chiede di autorizzare Habix Home Suite
+            // Prima volta: Android chiede di autorizzare Habix Home
             // a installare app. Al ritorno si riprende da onResume.
             pendingInstallApk = apk;
-            toast("Autorizza Habix Home Suite a installare aggiornamenti, "
+            toast("Autorizza Habix Home a installare aggiornamenti, "
                     + "poi torna qui: l'installazione riprende da sola.");
             Intent settings = new Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -2014,7 +2014,7 @@ public class MainActivity extends Activity {
             }
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
             availableUpdate = null;
-            toast("Habix Home Suite aggiornata ✓");
+            toast("Habix Home aggiornata ✓");
             setUpdateUi("Sei aggiornato: versione " + appVersionName() + ".",
                     "Controlla aggiornamenti", true);
         } else if (status != -999) {

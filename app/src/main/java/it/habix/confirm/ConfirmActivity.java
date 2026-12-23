@@ -12,7 +12,7 @@ import org.json.JSONObject;
 /**
  * Apertura da Home Assistant (deep link pannello o notifica):
  * activity trasparente sopra la pagina HA, che resta visibile
- * dietro. Nessuna interfaccia Habix Home Suite: arriva solo il
+ * dietro. Nessuna interfaccia Habix Home: arriva solo il
  * prompt identità, poi chiusura totale e ritorno a HA, sia a
  * conferma sia ad annullamento/rifiuto.
  *

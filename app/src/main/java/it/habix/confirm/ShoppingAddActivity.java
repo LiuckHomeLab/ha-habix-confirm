@@ -437,7 +437,7 @@ public class ShoppingAddActivity extends Activity {
             return;
         }
         if (!HabixApi.isPaired(this)) {
-            showError("Telefono non abbinato: apri Habix Home Suite "
+            showError("Telefono non abbinato: apri Habix Home "
                     + "e abbinalo a Home Assistant.");
             return;
         }

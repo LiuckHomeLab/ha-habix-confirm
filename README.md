@@ -25,7 +25,7 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
   solo i propri telefoni — metodo consentito (impronta o PIN del
   telefono), prova conferma, rinomina, revoca immediata e codice per
   cambiare metodo. Permessi lato server: nessun dato di altri utenti.
-- `app/` — app Android **Habix Home Suite**, package invariato
+- `app/` — app Android **Habix Home**, package invariato
   `it.habix.confirm` (Java, solo framework,
   minSdk 28, targetSdk 34): abbinamento, richieste pendenti,
   BiometricPrompt con CryptoObject e chiavi private separate
@@ -77,7 +77,7 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
    su un servizio preciso). Vale anche per chi crea la sfida dal
    manager, come Key Vault. Tocco sulla notifica — o deep link
    diretto da un pannello, come «Sblocca con impronta» di Key
-   Vault — apre Habix Home Suite in trasparenza sopra la pagina di
+   Vault — apre Habix Home in trasparenza sopra la pagina di
    Home Assistant, che resta visibile dietro: niente interfaccia
    dell'app, solo il prompt automatico (impronta o PIN del telefono
    secondo il metodo registrato). A conferma, rifiuto o
@@ -100,7 +100,7 @@ Niente Play Store: all'apertura manuale l'app legge
 mostra «Aggiorna a x.y.z». Al tocco scarica l'APK, verifica SHA-256,
 pacchetto, versione e **stessa firma** dell'app installata, poi avvia
 l'installer di sistema (conferma finale sempre dell'utente; la prima
-volta Android chiede di autorizzare Habix Home Suite a installare app).
+volta Android chiede di autorizzare Habix Home a installare app).
 L'aggiornamento si installa sopra l'app esistente: abbinamento e
 chiave di conferma restano. Dal deep link di una sfida il controllo
 aggiornamenti non parte, per non ritardare la conferma.
