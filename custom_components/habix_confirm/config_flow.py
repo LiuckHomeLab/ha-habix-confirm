@@ -15,7 +15,6 @@ import voluptuous as vol
 
 from homeassistant.config_entries import (
     ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow,
-    OptionsFlowResult,
 )
 from homeassistant.helpers import selector
 
@@ -72,7 +71,7 @@ class HabixConfirmOptionsFlow(OptionsFlow):
 
     async def async_step_init(
             self, user_input: dict[str, Any] | None = None,
-    ) -> OptionsFlowResult:
+    ) -> ConfigFlowResult:
         if user_input is not None:
             # Campo svuotato = entità rimossa: clean_options scarta
             # i vuoti, il widget tornerà a «Non configurato».
