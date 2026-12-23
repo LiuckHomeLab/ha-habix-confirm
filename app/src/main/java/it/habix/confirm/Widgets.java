@@ -176,7 +176,13 @@ final class Widgets {
     static void refreshAll(Context ctx, Runnable onDone) {
         Context app = ctx.getApplicationContext();
         updateAllViews(app);
-        if (!HabixApi.isPaired(app)) {
+        boolean paired;
+        try {
+            paired = HabixApi.isPaired(app);
+        } catch (Exception e) {
+            paired = false;
+        }
+        if (!paired) {
             if (onDone != null) {
                 onDone.run();
             }
@@ -212,14 +218,35 @@ final class Widgets {
     }
 
     static void updateAllViews(Context ctx) {
-        AppWidgetManager manager = AppWidgetManager.getInstance(ctx);
-        updateShopping(ctx, manager, manager.getAppWidgetIds(
-                new ComponentName(ctx, ShoppingWidgetProvider.class)));
-        updateSingle(ctx, manager, manager.getAppWidgetIds(
-                new ComponentName(ctx, ShortcutWidgetProvider.class)));
-        updateGrid(ctx, manager, manager.getAppWidgetIds(
-                new ComponentName(ctx, ShortcutGridWidgetProvider.class)));
-        HomeWidgets.updateAll(ctx, manager);
+        // Ogni famiglia widget è isolata: un RemoteViews/provider
+        // problematico su un launcher non deve chiudere l'app.
+        try {
+            AppWidgetManager manager =
+                    AppWidgetManager.getInstance(ctx);
+            try {
+                updateShopping(ctx, manager, manager.getAppWidgetIds(
+                        new ComponentName(ctx,
+                                ShoppingWidgetProvider.class)));
+            } catch (Exception ignored) {
+            }
+            try {
+                updateSingle(ctx, manager, manager.getAppWidgetIds(
+                        new ComponentName(ctx,
+                                ShortcutWidgetProvider.class)));
+            } catch (Exception ignored) {
+            }
+            try {
+                updateGrid(ctx, manager, manager.getAppWidgetIds(
+                        new ComponentName(ctx,
+                                ShortcutGridWidgetProvider.class)));
+            } catch (Exception ignored) {
+            }
+            try {
+                HomeWidgets.updateAll(ctx, manager);
+            } catch (Exception ignored) {
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     // ------------------------------------------------------------ intents

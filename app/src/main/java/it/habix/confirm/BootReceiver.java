@@ -16,8 +16,15 @@ public class BootReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
                 || Intent.ACTION_MY_PACKAGE_REPLACED
                         .equals(intent.getAction())) {
-            UpdateCheckJobService.schedule(context);
-            Widgets.updateAllViews(context.getApplicationContext());
+            try {
+                UpdateCheckJobService.schedule(context);
+            } catch (Exception ignored) {
+            }
+            try {
+                Widgets.updateAllViews(
+                        context.getApplicationContext());
+            } catch (Exception ignored) {
+            }
         }
     }
 }

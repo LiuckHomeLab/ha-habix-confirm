@@ -410,12 +410,24 @@ final class HomeWidgets {
     // ------------------------------------------------------------ viste
 
     static void updateAll(Context ctx, AppWidgetManager manager) {
-        updateWaste(ctx, manager, manager.getAppWidgetIds(
-                new ComponentName(ctx, WasteWidgetProvider.class)));
-        updateReminders(ctx, manager, manager.getAppWidgetIds(
-                new ComponentName(ctx, ReminderWidgetProvider.class)));
-        updateHome(ctx, manager, manager.getAppWidgetIds(
-                new ComponentName(ctx, HomeOverviewWidgetProvider.class)));
+        try {
+            updateWaste(ctx, manager, manager.getAppWidgetIds(
+                    new ComponentName(ctx,
+                            WasteWidgetProvider.class)));
+        } catch (Exception ignored) {
+        }
+        try {
+            updateReminders(ctx, manager, manager.getAppWidgetIds(
+                    new ComponentName(ctx,
+                            ReminderWidgetProvider.class)));
+        } catch (Exception ignored) {
+        }
+        try {
+            updateHome(ctx, manager, manager.getAppWidgetIds(
+                    new ComponentName(ctx,
+                            HomeOverviewWidgetProvider.class)));
+        } catch (Exception ignored) {
+        }
     }
 
     private static void updateWaste(Context ctx,

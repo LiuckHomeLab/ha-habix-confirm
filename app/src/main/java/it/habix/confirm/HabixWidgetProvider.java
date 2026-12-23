@@ -19,7 +19,11 @@ abstract class HabixWidgetProvider extends AppWidgetProvider {
 
     private void refreshAsync(Context context) {
         final PendingResult pending = goAsync();
-        Widgets.refreshAll(context, pending::finish);
+        try {
+            Widgets.refreshAll(context, pending::finish);
+        } catch (Exception e) {
+            pending.finish();
+        }
     }
 
     @Override
@@ -30,8 +34,12 @@ abstract class HabixWidgetProvider extends AppWidgetProvider {
         } else if (HomeWidgets.ACTION_HOME_ACTION
                 .equals(intent.getAction())) {
             final PendingResult pending = goAsync();
-            HomeWidgets.performAction(context, intent,
-                    pending::finish);
+            try {
+                HomeWidgets.performAction(context, intent,
+                        pending::finish);
+            } catch (Exception e) {
+                pending.finish();
+            }
         }
     }
 

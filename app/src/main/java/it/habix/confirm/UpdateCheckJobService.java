@@ -28,8 +28,9 @@ import java.nio.charset.StandardCharsets;
  * Controllo aggiornamenti in background, circa una volta al giorno.
  *
  * JobScheduler di sistema (nessuna dipendenza): job periodico 24 ore
- * con finestra flessibile di 6 ore, solo con rete disponibile,
- * persistente tra riavvii. Android può rimandarlo per risparmio
+ * con finestra flessibile di 6 ore, solo con rete disponibile.
+ * Non persistente: BootReceiver lo riprogramma al riavvio, evitando
+ * blocchi permessi/autostart di alcuni produttori. Android può rimandarlo per risparmio
  * batteria (Doze/app standby): la cadenza reale è «circa giornaliera,
  * quando il sistema lo consente», non un orario esatto.
  *
@@ -70,10 +71,10 @@ public class UpdateCheckJobService extends JobService {
                     new ComponentName(ctx, UpdateCheckJobService.class))
                     .setPeriodic(PERIOD_MS, FLEX_MS)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    .setPersisted(true)
+                    .setPersisted(false)
                     .build();
             scheduler.schedule(job);
-        } catch (RuntimeException ignored) {
+        } catch (Exception ignored) {
             // Alcuni telefoni (MIUI/HyperOS) bloccano avvio in
             // background/autostart: il controllo giornaliero è
             // opzionale e non deve mai far crashare l'app.
@@ -91,10 +92,10 @@ public class UpdateCheckJobService extends JobService {
                     new ComponentName(ctx, UpdateCheckJobService.class))
                     .setMinimumLatency(15L * 60 * 1000)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    .setPersisted(true)
+                    .setPersisted(false)
                     .build();
             scheduler.schedule(job);
-        } catch (RuntimeException ignored) {
+        } catch (Exception ignored) {
             // Come schedule(): mai crashare per un controllo opzionale.
         }
     }
@@ -220,7 +221,7 @@ public class UpdateCheckJobService extends JobService {
                 .build();
         try {
             manager.notify(4104, notification);
-        } catch (RuntimeException ignored) {
+        } catch (Exception ignored) {
             // Permesso revocato tra controllo e invio, o blocco
             // notifiche del produttore: niente crash.
         }

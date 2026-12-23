@@ -125,6 +125,7 @@ public class MainActivity extends Activity {
     private TextView pairingToggle;
     private TextView updateStatus;
     private Button updateButton;
+    private Button notificationButton;
     private TextView widgetStatus;
     private LinearLayout widgetShortcutsBox;
     private TextView identityStatus;
@@ -187,47 +188,79 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(BG);
         buildUi();
         handleIntent(getIntent());
-        refreshStatus();
+        // Ogni attività opzionale è isolata: widget, job giornaliero
+        // o controlli di stato non devono mai impedire l'apertura
+        // dell'app, soprattutto su MIUI/HyperOS con permessi
+        // background/autostart bloccati.
+        runOptional(this::refreshStatus);
         // Controllo aggiornamenti solo all'apertura manuale: dal deep
         // link di una sfida non deve mai ritardare la conferma.
         if (!returnToCaller) {
-            checkForUpdates(false);
+            runOptional(() -> checkForUpdates(false));
         }
-        // Avvio a mano: aggiorna widget spesa/shortcut e la sezione
-        // dedicata. Dal deep link niente controlli: non ritardare.
         if (!isTransparentConfirm()) {
-            refreshWidgetSection();
-            // Controllo aggiornamenti in background circa giornaliero
-            // (JobScheduler): programmato a ogni apertura manuale,
-            // mai dal deep link di una sfida.
-            UpdateCheckJobService.schedule(this);
-            requestNotificationPermissionOnce();
+            runOptional(this::refreshWidgetSection);
+            runOptional(() -> UpdateCheckJobService.schedule(this));
+            // Niente richiesta permesso notifiche automatica in
+            // onCreate: su alcuni telefoni il controller permessi
+            // chiudeva l'app. Si chiede solo dal pulsante esplicito
+            // nella scheda Aggiornamenti.
+            runOptional(this::refreshNotificationButton);
         }
     }
 
+    private void runOptional(Runnable task) {
+        try {
+            task.run();
+        } catch (Exception ignored) {
+            // Funzione opzionale: l'interfaccia deve restare aperta.
+        }
+    }
+
+    private boolean notificationPermissionGranted() {
+        return android.os.Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(
+                        android.Manifest.permission.POST_NOTIFICATIONS)
+                        == android.content.pm.PackageManager
+                                .PERMISSION_GRANTED;
+    }
+
+    private void refreshNotificationButton() {
+        if (notificationButton == null) {
+            return;
+        }
+        notificationButton.setVisibility(
+                notificationPermissionGranted()
+                        ? View.GONE : View.VISIBLE);
+    }
+
     /** Permesso notifiche (Android 13+) per l'avviso aggiornamento:
-     *  chiesto una volta, senza bloccare nulla se negato. */
-    private void requestNotificationPermissionOnce() {
-        if (android.os.Build.VERSION.SDK_INT < 33) {
+     *  solo su azione esplicita dell'utente, mai in onCreate. */
+    private void requestNotificationPermission() {
+        if (notificationPermissionGranted()) {
+            refreshNotificationButton();
             return;
         }
-        if (checkSelfPermission(
-                android.Manifest.permission.POST_NOTIFICATIONS)
-                == android.content.pm.PackageManager
-                        .PERMISSION_GRANTED) {
-            return;
-        }
-        if (prefs.getBoolean("notification_permission_asked", false)) {
-            return;
-        }
-        prefs.edit().putBoolean("notification_permission_asked", true)
-                .apply();
         try {
             requestPermissions(new String[]{
                     android.Manifest.permission.POST_NOTIFICATIONS}, 4105);
-        } catch (RuntimeException ignored) {
-            // Se il sistema blocca la richiesta, l'app resta usabile:
-            // mancherà solo la notifica di aggiornamento.
+        } catch (Exception ignored) {
+            toast("Permesso notifiche non richiesto: abilitalo da "
+                    + "Impostazioni → App → Habix Home → Notifiche.");
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+            String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions,
+                grantResults);
+        if (requestCode == 4105) {
+            refreshNotificationButton();
+            toast(notificationPermissionGranted()
+                    ? "Notifiche aggiornamenti attive."
+                    : "Senza permesso mancherà solo la notifica di "
+                            + "aggiornamento.");
         }
     }
 
@@ -235,7 +268,8 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
-        refreshStatus();
+        runOptional(this::refreshStatus);
+        runOptional(this::refreshNotificationButton);
         // Apertura, ritorno in primo piano o deep link: controlla subito
         // e, se c'è una richiesta, apri la conferma da sola.
         fetchPending(true, true);
@@ -397,7 +431,7 @@ public class MainActivity extends Activity {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.ic_launcher_suite);
+        logo.setImageResource(R.drawable.ic_launcher_foreground);
         logo.setLayoutParams(new LinearLayout.LayoutParams(dp(54), dp(54)));
         header.addView(logo);
         LinearLayout titles = new LinearLayout(this);
@@ -593,6 +627,11 @@ public class MainActivity extends Activity {
             }
         });
         updateCard.addView(updateButton);
+        notificationButton = ghostButton(
+                "Attiva notifiche aggiornamenti", TEXT);
+        notificationButton.setOnClickListener(
+                v -> requestNotificationPermission());
+        updateCard.addView(notificationButton);
         root.addView(updateCard);
 
         // --- Abbinamento (collassato se già abbinato)
@@ -802,6 +841,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------- identità e Keystore
 
     private String biometricStatus() {
+      try {
         if (Build.VERSION.SDK_INT >= 29) {
             BiometricManager manager = getSystemService(BiometricManager.class);
             if (manager == null) {
@@ -835,6 +875,9 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return "unknown";
         }
+      } catch (Exception e) {
+        return "unknown";
+      }
     }
 
     private boolean deviceCredentialUsable() {
@@ -904,6 +947,7 @@ public class MainActivity extends Activity {
             return;
         }
         main.post(() -> {
+          try {
             if (identityStatus == null) {
                 return;
             }
@@ -955,6 +999,9 @@ public class MainActivity extends Activity {
                         : "Conferma con " + methodLabel(registered)
                                 .toLowerCase());
             }
+          } catch (Exception ignored) {
+            // Stato identità non leggibile: UI resta aperta.
+          }
         });
     }
 
@@ -1482,6 +1529,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmCurrent() {
+      try {
         JSONObject ch = currentChallenge;
         if (ch == null) {
             return;
@@ -1527,6 +1575,10 @@ public class MainActivity extends Activity {
                         }
                     }
                 });
+      } catch (Exception e) {
+        handleFlowError("Conferma non avviata: " + e.getMessage(),
+                currentChallenge);
+      }
     }
 
     /** Rifiuta la richiesta in HA e chiude l'app in ogni caso:
