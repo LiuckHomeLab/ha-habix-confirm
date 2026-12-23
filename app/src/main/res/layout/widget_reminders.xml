@@ -1,56 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
-    android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:background="@drawable/widget_bg"
-    android:padding="14dp">
-    <LinearLayout
-        android:id="@+id/widget_header"
-        android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:orientation="horizontal" android:gravity="center_vertical">
-        <ImageView android:layout_width="22dp" android:layout_height="22dp"
-            android:src="@drawable/ic_bell" />
-        <TextView android:id="@+id/widget_title"
-            android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:layout_marginStart="8dp"
-            android:text="Promemoria" android:textSize="16sp" android:textStyle="bold"
-            android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
-        <ImageView android:layout_width="18dp" android:layout_height="18dp"
-            android:src="@drawable/ic_refresh" />
+    android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="@drawable/widget_bg" android:padding="16dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_bell" />
+        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="7dp"
+            android:text="PROMEMORIA" android:textSize="12sp" android:textStyle="bold" android:textColor="#A8ADB3" android:maxLines="1" />
+        <TextView android:id="@+id/reminder_badge" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:background="@drawable/widget_badge_white_bg" android:paddingStart="9dp" android:paddingEnd="9dp"
+            android:paddingTop="3dp" android:paddingBottom="3dp" android:text="Oggi" android:textSize="11sp"
+            android:textStyle="bold" android:textColor="#111111" android:maxLines="1" android:ellipsize="end" />
     </LinearLayout>
-
-    <TextView android:id="@+id/reminder_headline"
-        android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="6dp" android:text="Caricamento…"
-        android:textSize="16sp" android:textStyle="bold" android:textColor="#F5F5F5"
-        android:maxLines="2" android:ellipsize="end" />
-    <TextView android:id="@+id/reminder_sub"
-        android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="2dp" android:textSize="14sp"
-        android:textColor="#A8ADB3" android:maxLines="2" android:ellipsize="end" />
-    <TextView android:id="@+id/widget_status"
-        android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="4dp" android:textSize="12sp"
-        android:textColor="#FBBF24" android:maxLines="3" android:ellipsize="end" />
-
-    <LinearLayout android:layout_width="match_parent" android:layout_height="44dp"
-        android:layout_marginTop="8dp" android:orientation="horizontal">
-        <TextView android:id="@+id/reminder_done"
-            android:layout_width="0dp" android:layout_height="match_parent"
-            android:layout_weight="1" android:background="@drawable/widget_button_bg"
-            android:gravity="center" android:text="Fatto" android:textSize="15sp"
-            android:textStyle="bold" android:textColor="#FFFFFF" />
-        <TextView android:id="@+id/reminder_snooze"
-            android:layout_width="0dp" android:layout_height="match_parent"
-            android:layout_weight="1" android:layout_marginStart="8dp"
-            android:background="@drawable/widget_ghost_button_bg"
-            android:gravity="center" android:text="Rimanda 1h" android:textSize="15sp"
-            android:textStyle="bold" android:textColor="#F5F5F5" />
-        <TextView android:id="@+id/reminder_new"
-            android:layout_width="52dp" android:layout_height="match_parent"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/widget_ghost_button_bg"
-            android:gravity="center" android:text="+" android:textSize="20sp"
-            android:textStyle="bold" android:textColor="#F5F5F5" />
+    <TextView android:id="@+id/reminder_headline" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="10dp" android:text="Caricamento…" android:textSize="23sp" android:textStyle="bold"
+        android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/reminder_sub" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="3dp" android:textSize="13sp" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/widget_status" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="5dp" android:textSize="11sp" android:textColor="#FBBF24" android:maxLines="1" android:ellipsize="end" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="42dp" android:orientation="horizontal">
+        <TextView android:id="@+id/reminder_done" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:background="@drawable/widget_button_bg" android:gravity="center" android:text="Fatto"
+            android:textSize="14sp" android:textStyle="bold" android:textColor="#FFFFFF" />
+        <TextView android:id="@+id/reminder_snooze" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:layout_marginStart="8dp" android:background="@drawable/widget_ghost_button_bg" android:gravity="center"
+            android:text="Rimanda 1h" android:textSize="14sp" android:textStyle="bold" android:textColor="#F5F5F5" />
+        <TextView android:id="@+id/reminder_new" android:layout_width="46dp" android:layout_height="match_parent" android:layout_marginStart="8dp"
+            android:background="@drawable/widget_ghost_button_bg" android:gravity="center" android:text="+"
+            android:textSize="20sp" android:textStyle="bold" android:textColor="#F5F5F5" />
+        <TextView android:id="@+id/reminder_refresh" android:layout_width="46dp" android:layout_height="match_parent" android:layout_marginStart="8dp"
+            android:background="@drawable/widget_ghost_button_bg" android:gravity="center" android:text="↻"
+            android:textSize="19sp" android:textStyle="bold" android:textColor="#F5F5F5" />
     </LinearLayout>
 </LinearLayout>

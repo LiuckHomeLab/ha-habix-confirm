@@ -35,11 +35,13 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
   impronta si invalida se si registra una nuova impronta.
   Grafica Habix e aggiornamenti in-app da GitHub. Widget Home:
   lista spesa, shortcut singolo **1×1 tipo icona** (ridimensionabile),
-  griglia fino a quattro shortcut, **Rifiuti 2×2** (tipi colorati,
-  pannolini, Segna fuori/ritirato), **Promemoria 2×2** (propri,
+  griglia fino a quattro shortcut, **Rifiuti 4×2** (tipi colorati,
+  pannolini, Segna fuori/ritirato), **Promemoria 4×2** (propri,
   Fatto, Rimanda 1h, Nuovo apre Reminder Hub in HA) e **Casa a
   colpo d'occhio 4×2** (allarme, basculante, rifiuti, promemoria),
-  tutti ridimensionabili, aggiornamento periodico 30 minuti + tocco,
+  tutti ridimensionabili, aggiornamento periodico 30 minuti + tocco;
+  il tocco apre app Home Assistant Companion (browser solo se
+  app assente),
   cache ultimo dato. **I widget Rifiuti/Promemoria/Casa funzionano
   dopo l'installazione in HA di Habix Confirm 0.1.8 con Waste
   Collection Calendar e Reminder Hub aggiornati**; con backend

@@ -23,8 +23,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Widget Casa di Habix Home: Rifiuti 2x2, Promemoria 2x2 e
- * «Casa a colpo d'occhio» 4x2 (allarme, basculante, rifiuti,
+ * Widget Casa di Habix Home: Rifiuti, Promemoria e
+ * «Casa a colpo d'occhio», tutti 4x2 (allarme, basculante, rifiuti,
  * promemoria).
  *
  * Dati da GET /api/habix_confirm/phone/home (Habix Confirm 0.1.8+ in
@@ -218,17 +218,16 @@ final class HomeWidgets {
                         | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    /** Apre un pannello HA nel browser/app Companion via base URL. */
+    /** Apre Home Assistant Companion sul percorso HA richiesto. */
     private static PendingIntent openHaPanel(Context ctx,
                                              int requestCode,
                                              String path) {
-        String base = HabixApi.baseUrl(ctx);
-        if (base.isEmpty()) {
-            return openApp(ctx, requestCode);
-        }
-        Intent intent = new Intent(Intent.ACTION_VIEW,
-                Uri.parse(base + path));
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent intent = new Intent(ctx, OpenHaActivity.class);
+        intent.setData(Uri.parse("habixwidget://ha/" + requestCode
+                + HabixApi.encode(path)));
+        intent.putExtra(OpenHaActivity.EXTRA_PATH, path);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(ctx, requestCode, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT
                         | PendingIntent.FLAG_IMMUTABLE);
@@ -407,6 +406,44 @@ final class HomeWidgets {
                 note.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
+
+    private static int chipBackground(JSONObject item) {
+        String label = wasteItemLabel(item).toLowerCase(Locale.ITALIAN);
+        if (label.contains("pannolin")) return R.drawable.widget_chip_pink_bg;
+        if (label.contains("umido") || label.contains("organico")) return R.drawable.widget_chip_brown_bg;
+        if (label.contains("carta")) return R.drawable.widget_chip_blue_bg;
+        if (label.contains("plastica")) return R.drawable.widget_chip_yellow_bg;
+        if (label.contains("vetro") || label.contains("verde") || label.contains("sfalci")) return R.drawable.widget_chip_green_bg;
+        return R.drawable.widget_chip_grey_bg;
+    }
+
+    private static String wasteIcon(JSONObject item) {
+        String icon = textOf(item, "icon");
+        if (!icon.isEmpty()) return icon;
+        String label = wasteItemLabel(item).toLowerCase(Locale.ITALIAN);
+        if (label.contains("pannolin")) return "👶";
+        if (label.contains("umido")) return "🟤";
+        if (label.contains("vetro")) return "🟢";
+        if (label.contains("carta")) return "🔵";
+        if (label.contains("plastica")) return "🟡";
+        return "⚪";
+    }
+
+    private static List<JSONObject> wasteDisplayTypes(JSONObject next) {
+        List<JSONObject> out = new ArrayList<>(items(arrayOf(next, "types")));
+        if (boolOf(next, "diapers")) {
+            boolean present = false;
+            for (JSONObject item : out) {
+                if (wasteItemLabel(item).toLowerCase(Locale.ITALIAN).contains("pannolin")) present = true;
+            }
+            if (!present) {
+                try { out.add(new JSONObject().put("name", "Pannolini").put("diapers", true)); }
+                catch (Exception ignored) { }
+            }
+        }
+        return out;
+    }
+
     // ------------------------------------------------------------ viste
 
     static void updateAll(Context ctx, AppWidgetManager manager) {
@@ -440,134 +477,88 @@ final class HomeWidgets {
         for (int id : ids) {
             RemoteViews views = new RemoteViews(ctx.getPackageName(),
                     R.layout.widget_waste);
-            views.setOnClickPendingIntent(R.id.widget_header,
+            PendingIntent details = openHaPanel(ctx, id * 20 + 9,
+                    "/dashboard-home-ui");
+            views.setOnClickPendingIntent(R.id.widget_root, details);
+            views.setOnClickPendingIntent(R.id.waste_refresh,
                     refreshIntent(ctx, WasteWidgetProvider.class, id));
-            int[] lines = {R.id.waste_line1, R.id.waste_line2,
-                    R.id.waste_line3};
+            int[] chips = {R.id.waste_chip1, R.id.waste_chip2,
+                    R.id.waste_chip3, R.id.waste_chip4};
             boolean available = waste != null
                     && waste.optBoolean("available", false);
-            if (!available) {
+            JSONObject next = available ? wasteNext(waste) : null;
+            if (next == null) {
+                views.setTextViewText(R.id.waste_badge, "Rifiuti");
                 views.setTextViewText(R.id.waste_headline,
                         !paired ? "Telefono non abbinato"
                                 : waste == null ? "Caricamento…"
                                 : "Rifiuti non disponibili");
-                for (int line : lines) {
-                    views.setViewVisibility(line, View.GONE);
-                }
+                views.setTextViewText(R.id.waste_sub,
+                        "Tocca per aprire Home Assistant.");
+                for (int chip : chips) views.setViewVisibility(chip, View.GONE);
                 String error = textOf(waste, "error", "message");
-                if (note.isEmpty() && !error.isEmpty()) {
-                    note = error;
-                }
-                views.setViewVisibility(R.id.waste_action, View.GONE);
-            } else if (wasteNext(waste) != null) {
-                JSONObject next = wasteNext(waste);
-                List<JSONObject> types = items(
-                        arrayOf(next, "types"));
+                if (note.isEmpty() && !error.isEmpty()) note = error;
+                views.setTextViewText(R.id.waste_action, "Apri Home Assistant");
+                views.setOnClickPendingIntent(R.id.waste_action, details);
+            } else {
+                List<JSONObject> types = wasteDisplayTypes(next);
                 String label = textOf(next, "label");
                 String state = next.optString("state", "");
-                boolean diapers = boolOf(next, "diapers");
+                String badge = label.isEmpty() ? "Raccolta" : label;
                 String headline;
-                if (types.isEmpty()) {
-                    headline = label.isEmpty()
-                            ? "Nessuna raccolta" : label;
+                String sub;
+                if ("ritirato".equals(state)) {
+                    badge += " · ritirato";
+                    headline = "Raccolta completata";
+                    sub = (label.isEmpty() ? "Raccolta" : label) + ": "
+                            + joinLabels(types).toLowerCase(Locale.ITALIAN);
+                } else if ("fuori".equals(state)) {
+                    badge += " · fuori";
+                    headline = "Bidone fuori";
+                    sub = "Raccolta " + label.toLowerCase(Locale.ITALIAN)
+                            + ": " + joinLabels(types).toLowerCase(Locale.ITALIAN);
+                } else if ("da_mettere_fuori".equals(state)
+                        && boolOf(next, "can_mark_out")) {
+                    headline = "Domani".equals(label)
+                            ? "Metti fuori stasera" : "Metti fuori";
+                    sub = "Raccolta " + label.toLowerCase(Locale.ITALIAN)
+                            + ": " + joinLabels(types).toLowerCase(Locale.ITALIAN);
+                } else if (types.isEmpty()) {
+                    headline = "Nessuna raccolta";
+                    sub = label;
                 } else {
-                    headline = (label.isEmpty() ? "" : label + ": ")
-                            + joinLabels(types)
-                            + (diapers ? " · Pannolini" : "");
+                    headline = "Prossima raccolta";
+                    sub = label + ": " + joinLabels(types).toLowerCase(Locale.ITALIAN);
                 }
-                if ("fuori".equals(state)) {
-                    headline += " · bidone fuori";
-                } else if ("ritirato".equals(state)) {
-                    headline += " · ritirato";
-                }
+                views.setTextViewText(R.id.waste_badge, badge);
                 views.setTextViewText(R.id.waste_headline, headline);
-                for (int i = 0; i < lines.length; i++) {
+                views.setTextViewText(R.id.waste_sub, sub);
+                for (int i = 0; i < chips.length; i++) {
                     if (i < types.size()) {
                         JSONObject item = types.get(i);
-                        views.setViewVisibility(lines[i], View.VISIBLE);
-                        views.setTextViewText(lines[i],
-                                "● " + wasteItemLabel(item));
-                        views.setTextColor(lines[i], wasteColor(item));
-                    } else if (i == types.size() && diapers) {
-                        views.setViewVisibility(lines[i], View.VISIBLE);
-                        views.setTextViewText(lines[i], "● Pannolini");
-                        views.setTextColor(lines[i],
-                                Color.parseColor("#F472B6"));
+                        views.setViewVisibility(chips[i], View.VISIBLE);
+                        views.setTextViewText(chips[i],
+                                wasteIcon(item) + " " + wasteItemLabel(item));
+                        views.setTextColor(chips[i], wasteColor(item));
+                        views.setInt(chips[i], "setBackgroundResource",
+                                chipBackground(item));
                     } else {
-                        views.setViewVisibility(lines[i], View.GONE);
+                        views.setViewVisibility(chips[i], View.GONE);
                     }
                 }
                 if (boolOf(next, "can_mark_returned")) {
-                    views.setViewVisibility(R.id.waste_action,
-                            View.VISIBLE);
-                    views.setTextViewText(R.id.waste_action,
-                            "Segna ritirato");
+                    views.setTextViewText(R.id.waste_action, "Segna ritirato");
                     views.setOnClickPendingIntent(R.id.waste_action,
                             actionIntent(ctx, WasteWidgetProvider.class,
                                     id, 1, "waste_returned", null));
                 } else if (boolOf(next, "can_mark_out")) {
-                    views.setViewVisibility(R.id.waste_action,
-                            View.VISIBLE);
-                    views.setTextViewText(R.id.waste_action,
-                            "Segna fuori");
+                    views.setTextViewText(R.id.waste_action, "Segna fuori");
                     views.setOnClickPendingIntent(R.id.waste_action,
                             actionIntent(ctx, WasteWidgetProvider.class,
                                     id, 1, "waste_out", null));
                 } else {
-                    views.setViewVisibility(R.id.waste_action, View.GONE);
-                }
-            } else {
-                List<JSONObject> today = items(arrayOf(waste,
-                        "today", "oggi", "today_items"));
-                List<JSONObject> tomorrow = items(arrayOf(waste,
-                        "tomorrow", "domani", "tomorrow_items"));
-                boolean binOut = boolOf(waste, "bin_out", "out",
-                        "is_out", "fuori", "exposed");
-                String headline = textOf(waste, "headline", "message",
-                        "next_label");
-                if (headline.isEmpty()) {
-                    if (!today.isEmpty()) {
-                        headline = "Oggi: " + joinLabels(today);
-                    } else if (!tomorrow.isEmpty()) {
-                        headline = "Domani: " + joinLabels(tomorrow);
-                    } else {
-                        headline = "Nessuna raccolta oggi";
-                    }
-                }
-                views.setTextViewText(R.id.waste_headline, headline);
-                List<JSONObject> shown = !today.isEmpty()
-                        ? today : tomorrow;
-                String prefix = today.isEmpty() && !tomorrow.isEmpty()
-                        ? "Domani · " : "";
-                for (int i = 0; i < lines.length; i++) {
-                    if (i < shown.size()) {
-                        JSONObject item = shown.get(i);
-                        views.setViewVisibility(lines[i], View.VISIBLE);
-                        views.setTextViewText(lines[i],
-                                "● " + prefix + wasteItemLabel(item));
-                        views.setTextColor(lines[i], wasteColor(item));
-                    } else {
-                        views.setViewVisibility(lines[i], View.GONE);
-                    }
-                }
-                if (binOut) {
-                    views.setViewVisibility(R.id.waste_action,
-                            View.VISIBLE);
-                    views.setTextViewText(R.id.waste_action,
-                            "Segna ritirato");
-                    views.setOnClickPendingIntent(R.id.waste_action,
-                            actionIntent(ctx, WasteWidgetProvider.class,
-                                    id, 1, "waste_returned", null));
-                } else if (!today.isEmpty()) {
-                    views.setViewVisibility(R.id.waste_action,
-                            View.VISIBLE);
-                    views.setTextViewText(R.id.waste_action,
-                            "Segna fuori");
-                    views.setOnClickPendingIntent(R.id.waste_action,
-                            actionIntent(ctx, WasteWidgetProvider.class,
-                                    id, 1, "waste_out", null));
-                } else {
-                    views.setViewVisibility(R.id.waste_action, View.GONE);
+                    views.setTextViewText(R.id.waste_action, "Dettagli raccolta");
+                    views.setOnClickPendingIntent(R.id.waste_action, details);
                 }
             }
             setStatus(views, note);
@@ -585,7 +576,9 @@ final class HomeWidgets {
         for (int id : ids) {
             RemoteViews views = new RemoteViews(ctx.getPackageName(),
                     R.layout.widget_reminders);
-            views.setOnClickPendingIntent(R.id.widget_header,
+            views.setOnClickPendingIntent(R.id.widget_root,
+                    openHaPanel(ctx, id * 20 + 10, "/plancia-notifiche/notifiche"));
+            views.setOnClickPendingIntent(R.id.reminder_refresh,
                     refreshIntent(ctx, ReminderWidgetProvider.class, id));
             views.setOnClickPendingIntent(R.id.reminder_new,
                     openHaPanel(ctx, id * 20 + 4, "/reminder-hub"));
@@ -596,7 +589,8 @@ final class HomeWidgets {
                         !paired ? "Telefono non abbinato"
                                 : reminders == null ? "Caricamento…"
                                 : "Promemoria non disponibili");
-                views.setTextViewText(R.id.reminder_sub, "");
+                views.setTextViewText(R.id.reminder_badge, "Promemoria");
+                views.setTextViewText(R.id.reminder_sub, "Tocca per aprire Home Assistant.");
                 String error = textOf(reminders, "error", "message");
                 if (note.isEmpty() && !error.isEmpty()) {
                     note = error;
@@ -610,6 +604,7 @@ final class HomeWidgets {
                 if (list.isEmpty()) {
                     List<JSONObject> nextToday = items(arrayOf(
                             reminders, "next_today"));
+                    views.setTextViewText(R.id.reminder_badge, "Oggi");
                     if (!nextToday.isEmpty()) {
                         JSONObject upcoming = nextToday.get(0);
                         views.setTextViewText(
@@ -632,6 +627,8 @@ final class HomeWidgets {
                     views.setViewVisibility(R.id.reminder_snooze,
                             View.GONE);
                 } else {
+                    views.setTextViewText(R.id.reminder_badge,
+                            count + (count == 1 ? " da gestire" : " da gestire"));
                     JSONObject first = list.get(0);
                     views.setTextViewText(R.id.reminder_headline,
                             reminderTitle(first));
@@ -675,87 +672,110 @@ final class HomeWidgets {
         for (int id : ids) {
             RemoteViews views = new RemoteViews(ctx.getPackageName(),
                     R.layout.widget_home);
-            views.setOnClickPendingIntent(R.id.widget_header,
+            views.setOnClickPendingIntent(R.id.widget_root,
+                    openHaPanel(ctx, id * 20 + 11, "/dashboard-home-ui"));
+            views.setOnClickPendingIntent(R.id.home_refresh,
                     refreshIntent(ctx,
                             HomeOverviewWidgetProvider.class, id));
             setEntityTile(views, R.id.home_alarm_value,
-                    section(homeSection, "alarm"));
+                    R.id.home_alarm_detail,
+                    section(homeSection, "alarm"), true);
             setEntityTile(views, R.id.home_garage_value,
-                    section(homeSection, "garage"));
-            views.setTextViewText(R.id.home_waste_value,
-                    wasteShort(waste));
-            views.setTextViewText(R.id.home_reminders_value,
-                    remindersShort(reminders));
+                    R.id.home_garage_detail,
+                    section(homeSection, "garage"), false);
+            String[] wasteText = wasteTileText(waste);
+            views.setTextViewText(R.id.home_waste_value, wasteText[0]);
+            views.setTextViewText(R.id.home_waste_detail, wasteText[1]);
+            views.setTextColor(R.id.home_waste_value,
+                    Color.parseColor(wasteText[2]));
+            String[] reminderText = remindersTileText(reminders);
+            views.setTextViewText(R.id.home_reminders_value, reminderText[0]);
+            views.setTextViewText(R.id.home_reminders_detail, reminderText[1]);
+            views.setTextColor(R.id.home_reminders_value,
+                    Color.parseColor(reminderText[2]));
             views.setOnClickPendingIntent(R.id.home_alarm_tile,
-                    openApp(ctx, id * 20 + 5));
+                    openHaPanel(ctx, id * 20 + 5, "/dashboard-home-ui"));
             views.setOnClickPendingIntent(R.id.home_garage_tile,
-                    openApp(ctx, id * 20 + 6));
+                    openHaPanel(ctx, id * 20 + 6, "/dashboard-home-ui"));
             views.setOnClickPendingIntent(R.id.home_waste_tile,
-                    openApp(ctx, id * 20 + 7));
+                    openHaPanel(ctx, id * 20 + 7, "/dashboard-home-ui"));
             views.setOnClickPendingIntent(R.id.home_reminders_tile,
-                    openHaPanel(ctx, id * 20 + 8, "/reminder-hub"));
+                    openHaPanel(ctx, id * 20 + 8,
+                            "/plancia-notifiche/notifiche"));
             setStatus(views, note);
             manager.updateAppWidget(id, views);
         }
     }
 
-    private static void setEntityTile(RemoteViews views, int viewId,
-                                      JSONObject entity) {
+    private static void setEntityTile(RemoteViews views, int valueId,
+                                      int detailId, JSONObject entity,
+                                      boolean alarm) {
         if (entity == null) {
-            views.setTextViewText(viewId, "Caricamento…");
-            views.setTextColor(viewId,
-                    Color.parseColor("#A8ADB3"));
+            views.setTextViewText(valueId, "Caricamento…");
+            views.setTextViewText(detailId, "");
+            views.setTextColor(valueId, Color.parseColor("#A8ADB3"));
             return;
         }
+        String state = entity.optString("state", "");
         String label = textOf(entity, "label");
-        views.setTextViewText(viewId,
-                "● " + (label.isEmpty() ? "—" : label));
-        views.setTextColor(viewId,
+        String value;
+        String detail;
+        if (alarm) {
+            if ("disarmed".equals(state)) {
+                value = "Allarme spento"; detail = "Disarmato";
+            } else if (state.startsWith("armed")) {
+                value = "Allarme attivo"; detail = label;
+            } else {
+                value = label.isEmpty() ? "Allarme" : label;
+                detail = entity.optBoolean("configured", false)
+                        ? "" : "Da configurare";
+            }
+        } else {
+            if ("closed".equals(state)) {
+                value = "Basculante chiusa"; detail = "Garage";
+            } else if ("open".equals(state)) {
+                value = "Basculante aperta"; detail = "Garage";
+            } else {
+                value = label.isEmpty() ? "Basculante" : label;
+                detail = entity.optBoolean("configured", false)
+                        ? "Garage" : "Da configurare";
+            }
+        }
+        views.setTextViewText(valueId, value);
+        views.setTextViewText(detailId, detail);
+        views.setTextColor(valueId,
                 toneColor(entity.optString("tone", "neutral")));
     }
 
-    private static String wasteShort(JSONObject waste) {
-        if (waste == null) {
-            return "Caricamento…";
-        }
+    private static String[] wasteTileText(JSONObject waste) {
+        if (waste == null) return new String[]{"Caricamento…", "", "#A8ADB3"};
         if (!waste.optBoolean("available", false)) {
-            return "Non disponibile";
+            return new String[]{"Non disponibile", "Rifiuti", "#A8ADB3"};
         }
         JSONObject next = wasteNext(waste);
-        if (next != null) {
-            List<JSONObject> types = items(arrayOf(next, "types"));
-            if (types.isEmpty()) {
-                String label = textOf(next, "label");
-                return label.isEmpty() ? "Nessuna raccolta" : label;
-            }
-            String state = next.optString("state", "");
-            String prefix = "fuori".equals(state) ? "Fuori · "
-                    : textOf(next, "label").isEmpty() ? ""
-                    : textOf(next, "label") + " · ";
-            return prefix + joinLabels(types)
-                    + (boolOf(next, "diapers") ? " · Pannolini" : "");
+        if (next == null) return new String[]{"Nessuna raccolta", "", "#A8ADB3"};
+        List<JSONObject> types = wasteDisplayTypes(next);
+        String label = textOf(next, "label");
+        String state = next.optString("state", "");
+        String detail = (label.isEmpty() ? "" : label + " · ")
+                + joinLabels(types).toLowerCase(Locale.ITALIAN);
+        if ("ritirato".equals(state)) {
+            return new String[]{"Rifiuti ritirati", detail, "#8FD19A"};
         }
-        List<JSONObject> today = items(arrayOf(waste, "today", "oggi"));
-        List<JSONObject> tomorrow = items(
-                arrayOf(waste, "tomorrow", "domani"));
-        boolean binOut = boolOf(waste, "bin_out", "out", "is_out",
-                "fuori", "exposed");
-        if (!today.isEmpty()) {
-            return (binOut ? "Fuori · " : "Oggi · ")
-                    + joinLabels(today);
+        if ("fuori".equals(state)) {
+            return new String[]{"Bidone fuori", detail, "#FBBF24"};
         }
-        if (!tomorrow.isEmpty()) {
-            return "Domani · " + joinLabels(tomorrow);
+        if ("da_mettere_fuori".equals(state)
+                && boolOf(next, "can_mark_out")) {
+            return new String[]{"Da mettere fuori", detail, "#FBBF24"};
         }
-        return "Nessuna raccolta oggi";
+        return new String[]{"Prossima raccolta", detail, "#F5F5F5"};
     }
 
-    private static String remindersShort(JSONObject reminders) {
-        if (reminders == null) {
-            return "Caricamento…";
-        }
+    private static String[] remindersTileText(JSONObject reminders) {
+        if (reminders == null) return new String[]{"Caricamento…", "", "#A8ADB3"};
         if (!reminders.optBoolean("available", false)) {
-            return "Non disponibile";
+            return new String[]{"Non disponibile", "Promemoria", "#A8ADB3"};
         }
         List<JSONObject> list = reminderItems(reminders);
         int count = reminders.optInt("pending_count",
@@ -764,12 +784,12 @@ final class HomeWidgets {
             List<JSONObject> nextToday = items(
                     arrayOf(reminders, "next_today"));
             if (!nextToday.isEmpty()) {
-                return "Prossimo oggi · "
-                        + reminderTitle(nextToday.get(0));
+                return new String[]{"Prossimo oggi",
+                        reminderTitle(nextToday.get(0)), "#F5F5F5"};
             }
-            return "Nessuno da gestire";
+            return new String[]{"Nessuno da gestire", "Tutto fatto", "#8FD19A"};
         }
-        return count + (count == 1 ? " da gestire · " : " da gestire · ")
-                + reminderTitle(list.get(0));
+        return new String[]{count + " da gestire",
+                reminderTitle(list.get(0)), "#FBBF24"};
     }
 }
