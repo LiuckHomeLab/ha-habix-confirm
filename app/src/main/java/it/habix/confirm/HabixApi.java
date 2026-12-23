@@ -132,6 +132,24 @@ final class HabixApi {
                 new JSONObject().put("minutes", minutes), HOME_OLD);
     }
 
+    // --- Condividi (app 0.4.2+): creazione promemoria personale.
+    // Il backend Confirm delega a Reminder Hub (phone_api); 404 =
+    // integrazione Confirm vecchia in Home Assistant.
+
+    static JSONObject createReminder(Context ctx, String title,
+                                     String message, String dueAtIso)
+            throws Exception {
+        JSONObject body = new JSONObject()
+                .put("title", title)
+                .put("message", message == null ? "" : message)
+                .put("due_at", dueAtIso);
+        return http(ctx, "POST", "/api/habix_confirm/phone/reminders",
+                body,
+                "Aggiorna Home Assistant: per creare promemoria da "
+                        + "Condividi serve Habix Confirm 0.1.10 o "
+                        + "successiva.");
+    }
+
     private static final String HOME_OLD =
             "Aggiorna Home Assistant: per i widget Casa serve "
                     + "Habix Confirm 0.1.8 o successiva.";

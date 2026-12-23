@@ -205,6 +205,73 @@ async def main() -> None:
     assert ph.entity_payload(
         State("closed"), "cover.x", "garage")["tone"] == "ok"
 
+    # Creazione promemoria da Condividi: validazione + delega.
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 23, 20, 0, tzinfo=timezone.utc)
+    cleaned = ph.clean_reminder_create({
+        "title": "  Chiamare   dentista ",
+        "message": "https://example.com",
+        "due_at": "2026-12-24T18:30:00+01:00",
+    }, now=now)
+    assert cleaned == {
+        "title": "Chiamare dentista",
+        "message": "https://example.com",
+        "due_at": "2026-12-24T18:30:00+01:00",
+    }
+    for bad in (
+        {"title": "", "due_at": "2026-12-24T18:30:00+01:00"},
+        {"title": "x" * 81, "due_at": "2026-12-24T18:30:00+01:00"},
+        {"title": "Ok", "message": "x" * 301,
+         "due_at": "2026-12-24T18:30:00+01:00"},
+        {"title": "Ok", "due_at": "domani"},
+        {"title": "Ok", "due_at": "2026-12-24T18:30:00"},
+        {"title": "Ok", "due_at": "2026-12-23T18:30:00+01:00"},
+        "non-un-dict",
+    ):
+        try:
+            ph.clean_reminder_create(bad, now=now)
+        except ph.PhoneHomeError as err:
+            assert err.status == 400, (bad, err.status)
+        else:
+            raise AssertionError(f" doveva fallire: {bad!r}")
+
+    class CreateApi:
+        def __init__(self):
+            self.calls = []
+
+        async def async_create(self, user_id, title, message, due_at):
+            self.calls.append((user_id, title, message, due_at))
+            return {"ok": True, "reminder_id": "r1"}
+
+    create_api = CreateApi()
+    result = await ph.module_action(
+        Hass(data={"reminder_hub": {"phone_api": create_api}}),
+        ph.REMINDER_DOMAIN, ph.REMINDER_CREATE_METHODS,
+        ph.reminder_create_values(cleaned, "u1"),
+        "Promemoria", value_error_status=400)
+    assert result["reminder_id"] == "r1"
+    assert create_api.calls == [(
+        "u1", "Chiamare dentista", "https://example.com",
+        "2026-12-24T18:30:00+01:00")]
+
+    # Reminder Hub vecchio senza async_create: 503 onesto.
+    class OldReminderApi:
+        async def async_summary(self, user_id):
+            return {"available": True}
+
+    try:
+        await ph.module_action(
+            Hass(data={"reminder_hub": {
+                "phone_api": OldReminderApi()}}),
+            ph.REMINDER_DOMAIN, ph.REMINDER_CREATE_METHODS,
+            ph.reminder_create_values(cleaned, "u1"),
+            "Promemoria", value_error_status=400)
+    except ph.PhoneHomeError as err:
+        assert err.status == 503, err.status
+    else:
+        raise AssertionError("async_create assente doveva dare 503")
+
     print("test_phone_home: OK")
 
 

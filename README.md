@@ -46,6 +46,17 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
   dopo l'installazione in HA di Habix Confirm 0.1.8 con Waste
   Collection Calendar e Reminder Hub aggiornati**; con backend
   vecchio dichiarano che serve aggiornare Home Assistant.
+  **Condividi** (app 0.4.2): Habix Home è destinazione di condivisione
+  per testo e link (`ACTION_SEND text/plain`, niente foto): card con
+  testo modificabile e scelta «Aggiungi a spesa» (Smart Basket via
+  Habix Shortcuts, quantità/unità suggerite dal testo) o «Crea
+  promemoria» (personale, data/ora suggerite da espressioni come
+  «domani alle 18:30» e sempre modificabili). Nulla viene salvato
+  senza conferma; telefono non abbinato o backend vecchio danno un
+  errore chiaro senza perdere il testo. La creazione promemoria usa
+  `POST /api/habix_confirm/phone/reminders` (integrazione 0.1.10),
+  che delega al `phone_api` di Reminder Hub (`async_create`):
+  senza quel metodo risponde 503 dichiarato.
 - `app-version.json` — canale di aggiornamento dell'app: versione,
   URL APK e SHA-256 letti dall'app all'apertura. La versione
   dell'app è indipendente da quella dell'integrazione HA: un
@@ -58,7 +69,10 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
   SHA-256 del nuovo APK.
 - `tests/test_flow.py` — flusso completo simulato fuori da HA.
 - `tests/test_phone_home.py` — backend Casa/widget: aggregazione,
-  moduli mancanti, delega azioni, errori, opzioni.
+  moduli mancanti, delega azioni, errori, opzioni, creazione
+  promemoria da Condividi.
+- `tests/java/ShareParserTest.java` — parsing Condividi su JVM
+  (quantità spesa, data/ora promemoria), senza Android.
 
 ## Uso
 

@@ -20,10 +20,11 @@ from .const import (
 )
 from .manager import HabixConfirmManager
 from .phone_home import (
-    REMINDER_DONE_METHODS, REMINDER_DOMAIN, REMINDER_SNOOZE_METHODS,
-    WASTE_DOMAIN, WASTE_OUT_METHODS, WASTE_RETURNED_METHODS,
-    PhoneHomeError, async_home_payload, clean_options, module_action,
-    module_summary, reminder_values,
+    REMINDER_CREATE_METHODS, REMINDER_DONE_METHODS, REMINDER_DOMAIN,
+    REMINDER_SNOOZE_METHODS, WASTE_DOMAIN, WASTE_OUT_METHODS,
+    WASTE_RETURNED_METHODS, PhoneHomeError, async_home_payload,
+    clean_options, clean_reminder_create, module_action,
+    module_summary, reminder_create_values, reminder_values,
 )
 from .websocket import async_register_websocket
 
@@ -102,6 +103,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.http.register_view(PhoneWasteReturnedView())
     hass.http.register_view(PhoneReminderDoneView())
     hass.http.register_view(PhoneReminderSnoozeView())
+    hass.http.register_view(PhoneReminderCreateView())
 
     async def create_pairing_code(call: ServiceCall) -> ServiceResponse:
         if not await _is_admin(hass, call):
@@ -434,3 +436,44 @@ class PhoneReminderSnoozeView(_PhoneReminderView):
     name = "api:habix_confirm:phone_reminder_snooze"
     _methods = REMINDER_SNOOZE_METHODS
     _snooze = True
+
+
+class PhoneReminderCreateView(_PhoneView):
+    """POST crea promemoria personale (Condividi da altre app).
+
+    L'utente è quello del telefono abbinato, mai un parametro del
+    corpo. La creazione è delegata al phone_api di Reminder Hub
+    (``async_create``): modulo assente o vecchio => 503 onesto.
+    """
+
+    url = "/api/habix_confirm/phone/reminders"
+    name = "api:habix_confirm:phone_reminder_create"
+
+    async def post(self, request: web.Request) -> web.Response:
+        user_id = self._user_id(request)
+        error = self._auth_error(user_id)
+        if error is not None:
+            return error
+        body = await self._body(request)
+        try:
+            cleaned = clean_reminder_create(body)
+        except PhoneHomeError as err:
+            return self.json({"error": err.message}, err.status)
+        hass = request.app["hass"]
+        try:
+            result = await module_action(
+                hass, REMINDER_DOMAIN, REMINDER_CREATE_METHODS,
+                reminder_create_values(cleaned, user_id),
+                "Promemoria", value_error_status=400)
+        except PhoneHomeError as err:
+            message = err.message
+            if err.status == 503:
+                message = (
+                    "Creazione promemoria non disponibile: aggiorna "
+                    "Reminder Hub in Home Assistant e riprova.")
+            return self.json({"error": message}, err.status)
+        return self.json({
+            **result,
+            "reminders": await module_summary(
+                hass, REMINDER_DOMAIN, user_id, "Promemoria"),
+        })

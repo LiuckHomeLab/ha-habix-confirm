@@ -16,6 +16,12 @@ Contratto atteso dai moduli (tollerante sulle firme, mai rotture):
   ``async_snooze(reminder_id, user_id, minutes)`` (alias accettati),
   idempotenti lato modulo; il modulo verifica che il promemoria sia
   dell'utente e solleva ``PermissionError``/``LookupError`` se no.
+- Creazione promemoria da Condividi (app 0.4.2+):
+  ``async_create(user_id, title, message, due_at)`` con ``due_at``
+  ISO 8601 con fuso; il modulo crea un promemoria personale una
+  tantum per quell'utente (destinatario: il suo telefono) e ritorna
+  un dict. Metodo assente (Reminder Hub vecchio) => 503 onesto,
+  mai una creazione simulata.
 
 Modulo assente o non configurato => sezione ``available: False``,
 mai un'eccezione che rompe l'aggregazione. Le azioni su modulo
@@ -33,6 +39,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,6 +66,9 @@ REMINDER_DONE_METHODS = (
 )
 REMINDER_SNOOZE_METHODS = (
     "async_snooze", "async_postpone", "async_remind_later",
+)
+REMINDER_CREATE_METHODS = (
+    "async_create", "async_create_reminder", "async_add_reminder",
 )
 
 _ALARM_LABELS = {
@@ -258,7 +268,9 @@ async def async_home_payload(hass: Any, options: Any,
 async def module_action(hass: Any, domain: str,
                         method_names: tuple[str, ...],
                         values: dict[str, Any],
-                        label: str) -> dict[str, Any]:
+                        label: str,
+                        value_error_status: int = 409
+                        ) -> dict[str, Any]:
     """Delega un'azione al phone_api del modulo, errori onesti.
 
     L'idempotenza è responsabilità del modulo (ripetere «fuori» o
@@ -294,7 +306,8 @@ async def module_action(hass: Any, domain: str,
         message = str(err) or "Azione non possibile."
         lowered = message.lower()
         status = 404 if ("inesistent" in lowered
-                         or "non trovat" in lowered) else 409
+                         or "non trovat" in lowered) \
+            else value_error_status
         raise PhoneHomeError(status, message) from err
     except PhoneHomeError:
         raise
@@ -333,3 +346,56 @@ def reminder_values(reminder_id: str, user_id: str,
         values["minutes"] = minutes
         values["snooze_minutes"] = minutes
     return values
+
+
+def clean_reminder_create(
+    body: Any, now: datetime | None = None
+) -> dict[str, str]:
+    """Valida la creazione promemoria da telefono (Condividi).
+
+    Ritorna ``{title, message, due_at}`` ripuliti; ``due_at`` resta
+    la stringa ISO ricevuta (con fuso) per il modulo proprietario.
+    Errori: PhoneHomeError 400 con messaggio italiano.
+    """
+    if not isinstance(body, dict):
+        raise PhoneHomeError(400, "Richiesta non valida.")
+    title = " ".join(str(body.get("title") or "").split())
+    if not title:
+        raise PhoneHomeError(400, "Scrivi il titolo del promemoria.")
+    if len(title) > 80:
+        raise PhoneHomeError(
+            400, "Titolo troppo lungo: massimo 80 caratteri.")
+    message = str(body.get("message") or "").strip()
+    if len(message) > 300:
+        raise PhoneHomeError(
+            400, "Nota troppo lunga: massimo 300 caratteri.")
+    due_raw = str(body.get("due_at") or "").strip()
+    try:
+        due = datetime.fromisoformat(due_raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise PhoneHomeError(
+            400, "Data e ora non valide.") from None
+    if due.tzinfo is None:
+        raise PhoneHomeError(
+            400, "Data e ora senza fuso orario: riprova dall'app.")
+    current = now or datetime.now(timezone.utc)
+    if due <= current - timedelta(minutes=1):
+        raise PhoneHomeError(
+            400, "Data e ora sono già passate: scegli un momento "
+            "futuro.")
+    return {"title": title, "message": message, "due_at": due_raw}
+
+
+def reminder_create_values(
+    cleaned: dict[str, str], user_id: str
+) -> dict[str, Any]:
+    """Valori per async_create del modulo, con alias di parametro."""
+    return {
+        "user_id": user_id,
+        "title": cleaned["title"],
+        "message": cleaned["message"],
+        "notes": cleaned["message"],
+        "due_at": cleaned["due_at"],
+        "when": cleaned["due_at"],
+        "datetime": cleaned["due_at"],
+    }
