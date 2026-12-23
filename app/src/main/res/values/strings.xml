@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">Habix Home</string>
     <string name="widget_shopping_label">Lista spesa Habix</string>
     <string name="widget_shopping_desc">Conteggio e ultimi inseriti della lista spesa, con inserimento rapido.</string>
     <string name="widget_shortcut_label">Shortcut Habix</string>
