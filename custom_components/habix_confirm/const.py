@@ -1,7 +1,7 @@
 """Costanti Habix Confirm."""
 
 DOMAIN = "habix_confirm"
-VERSION = "0.1.10"
+VERSION = "0.1.11"
 EVENT_CONFIRMED = "habix_confirm_confirmed"
 EVENT_DENIED = "habix_confirm_denied"
 PAIRING_TTL_SECONDS = 600
