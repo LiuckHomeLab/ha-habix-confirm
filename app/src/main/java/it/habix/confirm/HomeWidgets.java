@@ -400,10 +400,14 @@ final class HomeWidgets {
         return Color.parseColor("#A8ADB3");
     }
 
-    private static void setStatus(RemoteViews views, String note) {
-        views.setTextViewText(R.id.widget_status, note);
-        views.setViewVisibility(R.id.widget_status,
-                note.isEmpty() ? View.GONE : View.VISIBLE);
+    private static void setStatus(RemoteViews views, String note,
+                                  int fallbackTextId) {
+        // Nessuna riga extra: in 4x2 MIUI (~135dp) spingeva pulsante
+        // e stati fuori dal widget. La nota sostituisce sottotitolo
+        // o titolo, già visibili nel layout compatto.
+        if (!note.isEmpty()) {
+            views.setTextViewText(fallbackTextId, note);
+        }
     }
 
 
@@ -561,7 +565,7 @@ final class HomeWidgets {
                     views.setOnClickPendingIntent(R.id.waste_action, details);
                 }
             }
-            setStatus(views, note);
+            setStatus(views, note, R.id.waste_sub);
             manager.updateAppWidget(id, views);
         }
     }
@@ -656,7 +660,7 @@ final class HomeWidgets {
                                     "reminder_snooze", rid));
                 }
             }
-            setStatus(views, note);
+            setStatus(views, note, R.id.reminder_sub);
             manager.updateAppWidget(id, views);
         }
     }
@@ -702,7 +706,7 @@ final class HomeWidgets {
             views.setOnClickPendingIntent(R.id.home_reminders_tile,
                     openHaPanel(ctx, id * 20 + 8,
                             "/plancia-notifiche/notifiche"));
-            setStatus(views, note);
+            setStatus(views, note, R.id.home_title);
             manager.updateAppWidget(id, views);
         }
     }
@@ -712,7 +716,7 @@ final class HomeWidgets {
                                       boolean alarm) {
         if (entity == null) {
             views.setTextViewText(valueId, "Caricamento…");
-            views.setTextViewText(detailId, "");
+            views.setTextViewText(detailId, alarm ? "Stato allarme" : "Garage");
             views.setTextColor(valueId, Color.parseColor("#A8ADB3"));
             return;
         }
@@ -728,7 +732,7 @@ final class HomeWidgets {
             } else {
                 value = label.isEmpty() ? "Allarme" : label;
                 detail = entity.optBoolean("configured", false)
-                        ? "" : "Da configurare";
+                        ? label : "Da configurare";
             }
         } else {
             if ("closed".equals(state)) {

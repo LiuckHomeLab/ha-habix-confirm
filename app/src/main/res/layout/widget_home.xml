@@ -1,79 +1,82 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:background="@drawable/widget_bg" android:padding="14dp">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
-        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_home" />
-        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="7dp"
-            android:text="CASA A COLPO D’OCCHIO" android:textSize="12sp" android:textStyle="bold" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
-        <TextView android:id="@+id/home_refresh" android:layout_width="34dp" android:layout_height="28dp"
+    android:orientation="vertical" android:background="@drawable/widget_bg"
+    android:paddingStart="10dp" android:paddingEnd="10dp" android:paddingTop="7dp" android:paddingBottom="7dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="20dp" android:orientation="horizontal" android:gravity="center_vertical">
+        <ImageView android:layout_width="17dp" android:layout_height="17dp" android:src="@drawable/ic_home" />
+        <TextView android:id="@+id/home_title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp"
+            android:text="CASA A COLPO D’OCCHIO" android:textSize="11sp" android:includeFontPadding="false" android:textStyle="bold" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
+        <TextView android:id="@+id/home_refresh" android:layout_width="32dp" android:layout_height="20dp"
             android:background="@drawable/widget_ghost_button_bg" android:gravity="center" android:text="↻"
-            android:textSize="16sp" android:textStyle="bold" android:textColor="#F5F5F5" />
+            android:textSize="15sp" android:includeFontPadding="false" android:textStyle="bold" android:textColor="#F5F5F5" />
     </LinearLayout>
     <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-        android:layout_marginTop="9dp" android:orientation="horizontal">
+        android:layout_marginTop="5dp" android:orientation="horizontal">
         <LinearLayout android:id="@+id/home_alarm_tile" android:layout_width="0dp" android:layout_height="match_parent"
-            android:layout_weight="1" android:orientation="vertical" android:background="@drawable/widget_tile_bg" android:padding="11dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
-                <ImageView android:layout_width="19dp" android:layout_height="19dp" android:src="@drawable/ic_lock" />
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp"
-                    android:text="Allarme" android:textSize="12sp" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
+            android:layout_weight="1" android:orientation="vertical" android:background="@drawable/widget_tile_bg"
+            android:paddingStart="9dp" android:paddingEnd="9dp" android:paddingTop="5dp" android:paddingBottom="5dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="15dp" android:orientation="horizontal" android:gravity="center_vertical">
+                <ImageView android:layout_width="15dp" android:layout_height="15dp" android:src="@drawable/ic_lock" />
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="5dp"
+                    android:text="Allarme" android:textSize="11sp" android:includeFontPadding="false" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
             </LinearLayout>
-            <TextView android:id="@+id/home_alarm_value" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="6dp" android:text="…" android:textSize="14sp" android:textStyle="bold"
-                android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
-            <TextView android:id="@+id/home_alarm_detail" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="2dp" android:textSize="11sp" android:textColor="#A8ADB3"
-                android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/home_alarm_value" android:layout_width="match_parent" android:layout_height="16dp"
+                android:layout_marginTop="1dp" android:gravity="center_vertical" android:text="Caricamento…" android:textSize="13sp"
+                android:includeFontPadding="false" android:textStyle="bold" android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/home_alarm_detail" android:layout_width="match_parent" android:layout_height="12dp"
+                android:gravity="center_vertical" android:text="Stato allarme" android:textSize="10sp" android:includeFontPadding="false"
+                android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
         </LinearLayout>
-        <LinearLayout android:layout_width="8dp" android:layout_height="match_parent" android:orientation="vertical" />
+        <LinearLayout android:layout_width="7dp" android:layout_height="match_parent" android:orientation="vertical" />
         <LinearLayout android:id="@+id/home_garage_tile" android:layout_width="0dp" android:layout_height="match_parent"
-            android:layout_weight="1" android:orientation="vertical" android:background="@drawable/widget_tile_bg" android:padding="11dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
-                <ImageView android:layout_width="19dp" android:layout_height="19dp" android:src="@drawable/ic_garage" />
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp"
-                    android:text="Basculante" android:textSize="12sp" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
+            android:layout_weight="1" android:orientation="vertical" android:background="@drawable/widget_tile_bg"
+            android:paddingStart="9dp" android:paddingEnd="9dp" android:paddingTop="5dp" android:paddingBottom="5dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="15dp" android:orientation="horizontal" android:gravity="center_vertical">
+                <ImageView android:layout_width="15dp" android:layout_height="15dp" android:src="@drawable/ic_garage" />
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="5dp"
+                    android:text="Basculante" android:textSize="11sp" android:includeFontPadding="false" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
             </LinearLayout>
-            <TextView android:id="@+id/home_garage_value" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="6dp" android:text="…" android:textSize="14sp" android:textStyle="bold"
-                android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
-            <TextView android:id="@+id/home_garage_detail" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="2dp" android:textSize="11sp" android:textColor="#A8ADB3"
-                android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/home_garage_value" android:layout_width="match_parent" android:layout_height="16dp"
+                android:layout_marginTop="1dp" android:gravity="center_vertical" android:text="Caricamento…" android:textSize="13sp"
+                android:includeFontPadding="false" android:textStyle="bold" android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/home_garage_detail" android:layout_width="match_parent" android:layout_height="12dp"
+                android:gravity="center_vertical" android:text="Garage" android:textSize="10sp" android:includeFontPadding="false"
+                android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
         </LinearLayout>
     </LinearLayout>
     <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-        android:layout_marginTop="8dp" android:orientation="horizontal">
+        android:layout_marginTop="6dp" android:orientation="horizontal">
         <LinearLayout android:id="@+id/home_waste_tile" android:layout_width="0dp" android:layout_height="match_parent"
-            android:layout_weight="1" android:orientation="vertical" android:background="@drawable/widget_tile_bg" android:padding="11dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
-                <ImageView android:layout_width="19dp" android:layout_height="19dp" android:src="@drawable/ic_trash" />
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp"
-                    android:text="Rifiuti" android:textSize="12sp" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
+            android:layout_weight="1" android:orientation="vertical" android:background="@drawable/widget_tile_bg"
+            android:paddingStart="9dp" android:paddingEnd="9dp" android:paddingTop="5dp" android:paddingBottom="5dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="15dp" android:orientation="horizontal" android:gravity="center_vertical">
+                <ImageView android:layout_width="15dp" android:layout_height="15dp" android:src="@drawable/ic_trash" />
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="5dp"
+                    android:text="Rifiuti" android:textSize="11sp" android:includeFontPadding="false" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
             </LinearLayout>
-            <TextView android:id="@+id/home_waste_value" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="6dp" android:text="…" android:textSize="14sp" android:textStyle="bold"
-                android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
-            <TextView android:id="@+id/home_waste_detail" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="2dp" android:textSize="11sp" android:textColor="#A8ADB3"
-                android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/home_waste_value" android:layout_width="match_parent" android:layout_height="16dp"
+                android:layout_marginTop="1dp" android:gravity="center_vertical" android:text="Caricamento…" android:textSize="13sp"
+                android:includeFontPadding="false" android:textStyle="bold" android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/home_waste_detail" android:layout_width="match_parent" android:layout_height="12dp"
+                android:gravity="center_vertical" android:text="Prossima raccolta" android:textSize="10sp" android:includeFontPadding="false"
+                android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
         </LinearLayout>
-        <LinearLayout android:layout_width="8dp" android:layout_height="match_parent" android:orientation="vertical" />
+        <LinearLayout android:layout_width="7dp" android:layout_height="match_parent" android:orientation="vertical" />
         <LinearLayout android:id="@+id/home_reminders_tile" android:layout_width="0dp" android:layout_height="match_parent"
-            android:layout_weight="1" android:orientation="vertical" android:background="@drawable/widget_tile_bg" android:padding="11dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
-                <ImageView android:layout_width="19dp" android:layout_height="19dp" android:src="@drawable/ic_bell" />
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp"
-                    android:text="Promemoria" android:textSize="12sp" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
+            android:layout_weight="1" android:orientation="vertical" android:background="@drawable/widget_tile_bg"
+            android:paddingStart="9dp" android:paddingEnd="9dp" android:paddingTop="5dp" android:paddingBottom="5dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="15dp" android:orientation="horizontal" android:gravity="center_vertical">
+                <ImageView android:layout_width="15dp" android:layout_height="15dp" android:src="@drawable/ic_bell" />
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="5dp"
+                    android:text="Promemoria" android:textSize="11sp" android:includeFontPadding="false" android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
             </LinearLayout>
-            <TextView android:id="@+id/home_reminders_value" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="6dp" android:text="…" android:textSize="14sp" android:textStyle="bold"
-                android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
-            <TextView android:id="@+id/home_reminders_detail" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="2dp" android:textSize="11sp" android:textColor="#A8ADB3"
-                android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/home_reminders_value" android:layout_width="match_parent" android:layout_height="16dp"
+                android:layout_marginTop="1dp" android:gravity="center_vertical" android:text="Caricamento…" android:textSize="13sp"
+                android:includeFontPadding="false" android:textStyle="bold" android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/home_reminders_detail" android:layout_width="match_parent" android:layout_height="12dp"
+                android:gravity="center_vertical" android:text="Da gestire" android:textSize="10sp" android:includeFontPadding="false"
+                android:textColor="#A8ADB3" android:maxLines="1" android:ellipsize="end" />
         </LinearLayout>
     </LinearLayout>
-    <TextView android:id="@+id/widget_status" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="4dp" android:textSize="11sp" android:textColor="#FBBF24" android:maxLines="1" android:ellipsize="end" />
 </LinearLayout>
