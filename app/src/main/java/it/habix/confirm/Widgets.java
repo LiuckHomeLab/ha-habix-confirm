@@ -382,7 +382,6 @@ final class Widgets {
     private static void updateSingle(Context ctx,
                                      AppWidgetManager manager,
                                      int[] ids) {
-        String note = statusNote(ctx);
         for (int id : ids) {
             RemoteViews views = new RemoteViews(ctx.getPackageName(),
                     R.layout.widget_shortcut);
@@ -393,8 +392,6 @@ final class Widgets {
                         Ui.shortcutIcon(shortcut.optString("icon", "")));
                 views.setTextViewText(R.id.widget_name,
                         shortcut.optString("name", "Shortcut"));
-                views.setTextViewText(R.id.widget_sub,
-                        shortcutSub(shortcut));
                 views.setViewVisibility(R.id.widget_badge,
                         shortcut.optBoolean("requires_fingerprint",
                                 false) ? View.VISIBLE : View.GONE);
@@ -404,19 +401,12 @@ final class Widgets {
                 views.setImageViewResource(R.id.widget_icon,
                         R.drawable.ic_shortcut);
                 views.setTextViewText(R.id.widget_name, "Shortcut");
-                views.setTextViewText(R.id.widget_sub,
-                        HabixApi.isPaired(ctx)
-                                ? "Tocca per scegliere lo shortcut"
-                                : "Apri Habix Confirm");
                 views.setViewVisibility(R.id.widget_badge, View.GONE);
                 views.setOnClickPendingIntent(R.id.widget_root,
                         HabixApi.isPaired(ctx)
                                 ? configureIntent(ctx, id)
                                 : openApp(ctx, id * 10 + 2));
             }
-            views.setTextViewText(R.id.widget_status, note);
-            views.setViewVisibility(R.id.widget_status,
-                    note.isEmpty() ? View.GONE : View.VISIBLE);
             manager.updateAppWidget(id, views);
         }
     }

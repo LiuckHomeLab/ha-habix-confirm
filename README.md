@@ -32,7 +32,9 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
   Un solo metodo attivo per telefono: impronta se disponibile,
   altrimenti PIN (Android 11+ per legarlo a ogni firma). La chiave
   impronta si invalida se si registra una nuova impronta.
-  Grafica Habix e aggiornamenti in-app da GitHub.
+  Grafica Habix e aggiornamenti in-app da GitHub. Widget Home:
+  lista spesa, shortcut singolo **1×1 tipo icona** (ridimensionabile)
+  e griglia fino a quattro shortcut.
 - `app-version.json` — canale di aggiornamento dell'app: versione,
   URL APK e SHA-256 letti dall'app all'apertura. La versione
   dell'app è indipendente da quella dell'integrazione HA: un
