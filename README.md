@@ -91,6 +91,10 @@ L'aggiornamento si installa sopra l'app esistente: abbinamento e
 chiave impronta restano. Dal deep link di una sfida il controllo
 aggiornamenti non parte, per non ritardare la conferma.
 
+## API per altre integrazioni Habix
+
+Le integrazioni Habix possono creare sfide dal manager (`hass.data["habix_confirm"]`): `create_challenge(...)` invia la notifica Companion di default; con `notify=False` non parte nessuna notifica, per richieste già in primo piano sul telefono (es. widget). `notify_service_for_user(user_id)` restituisce il servizio Companion completo dell'utente (`notify.mobile_app_...`) solo con match univoco, altrimenti `None`; `device_for_token(token)` identifica il telefono abbinato dal suo token.
+
 ## Sicurezza
 
 - HA custodisce solo la chiave pubblica e l'hash del token dispositivo.

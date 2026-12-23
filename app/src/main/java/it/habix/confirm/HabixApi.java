@@ -1,0 +1,154 @@
+package it.habix.confirm;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.UnsupportedEncodingException;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Client telefono per Habix Shortcuts (widget spesa + shortcut).
+ * Usa lo stesso abbinamento di Habix Confirm: prefs "habix_confirm"
+ * con ha_url e device_token (Bearer). Nessuna credenziale nuova.
+ */
+final class HabixApi {
+
+    static final String PREFS = "habix_confirm";
+
+    /** Errore HTTP con codice: 404 = backend Shortcuts assente. */
+    static final class ApiException extends Exception {
+        final int code;
+
+        ApiException(int code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
+
+    private HabixApi() {
+    }
+
+    static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    static boolean isPaired(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        return p.getString("device_token", null) != null
+                && p.getString("ha_url", null) != null;
+    }
+
+    static String encode(String segment) {
+        try {
+            return URLEncoder.encode(segment, "UTF-8")
+                    .replace("+", "%20");
+        } catch (UnsupportedEncodingException e) {
+            return segment;
+        }
+    }
+
+    static JSONObject bootstrap(Context ctx) throws Exception {
+        return http(ctx, "GET",
+                "/api/habix_shortcuts/phone/bootstrap", null);
+    }
+
+    static JSONObject suggestions(Context ctx, String query)
+            throws Exception {
+        return http(ctx, "GET",
+                "/api/habix_shortcuts/phone/shopping/suggestions?q="
+                        + encode(query == null ? "" : query), null);
+    }
+
+    static JSONObject addShopping(Context ctx, String name,
+                                  int quantity, String unit)
+            throws Exception {
+        JSONObject body = new JSONObject()
+                .put("name", name)
+                .put("quantity", quantity)
+                .put("unit", unit);
+        return http(ctx, "POST",
+                "/api/habix_shortcuts/phone/shopping/add", body);
+    }
+
+    static JSONObject runShortcut(Context ctx, String shortcutId)
+            throws Exception {
+        return http(ctx, "POST",
+                "/api/habix_shortcuts/phone/shortcuts/"
+                        + encode(shortcutId) + "/run",
+                new JSONObject());
+    }
+
+    static JSONObject runStatus(Context ctx, String runId)
+            throws Exception {
+        return http(ctx, "GET",
+                "/api/habix_shortcuts/phone/runs/" + encode(runId),
+                null);
+    }
+
+    private static JSONObject http(Context ctx, String method,
+                                   String path, JSONObject body)
+            throws Exception {
+        SharedPreferences p = prefs(ctx);
+        String base = p.getString("ha_url", "");
+        if (base == null || base.isEmpty()
+                || p.getString("device_token", null) == null) {
+            throw new ApiException(0, "Telefono non abbinato.");
+        }
+        HttpURLConnection conn = (HttpURLConnection)
+                new URL(base + path).openConnection();
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(15000);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("Authorization",
+                "Bearer " + p.getString("device_token", ""));
+        if (body != null) {
+            conn.setDoOutput(true);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString()
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        int code = conn.getResponseCode();
+        InputStream in = code >= 200 && code < 300
+                ? conn.getInputStream() : conn.getErrorStream();
+        StringBuilder sb = new StringBuilder();
+        if (in != null) {
+            try (BufferedReader r = new BufferedReader(
+                    new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    sb.append(line);
+                }
+            }
+        }
+        JSONObject json;
+        try {
+            json = sb.length() == 0
+                    ? new JSONObject() : new JSONObject(sb.toString());
+        } catch (Exception parseError) {
+            json = new JSONObject();
+        }
+        if (code < 200 || code >= 300) {
+            String detail = json.optString("error",
+                    json.optString("message", ""));
+            if (code == 404) {
+                throw new ApiException(code,
+                        "Habix Shortcuts non disponibile in "
+                                + "Home Assistant.");
+            }
+            throw new ApiException(code, "Home Assistant ha risposto "
+                    + code + (detail.isEmpty() ? "." : ": " + detail));
+        }
+        return json;
+    }
+}

@@ -113,6 +113,8 @@ public class MainActivity extends Activity {
     private TextView pairingToggle;
     private TextView updateStatus;
     private Button updateButton;
+    private TextView widgetStatus;
+    private LinearLayout widgetShortcutsBox;
 
     protected JSONObject currentChallenge;
     private boolean resumed;
@@ -175,6 +177,11 @@ public class MainActivity extends Activity {
         // link di una sfida non deve mai ritardare l'impronta.
         if (!returnToCaller) {
             checkForUpdates(false);
+        }
+        // Avvio a mano: aggiorna widget spesa/shortcut e la sezione
+        // dedicata. Dal deep link impronta niente: non ritardare.
+        if (!isTransparentConfirm()) {
+            refreshWidgetSection();
         }
     }
 
@@ -477,6 +484,27 @@ public class MainActivity extends Activity {
         actionsRow.addView(test);
         root.addView(actionsRow);
 
+        // --- Widget e shortcut (lista spesa + shortcut sul telefono)
+        LinearLayout widgetCard = card();
+        widgetCard.addView(sectionLabel("Widget e shortcut"));
+        widgetStatus = text(
+                "Widget lista spesa e shortcut da mettere in home. "
+                + "Gli shortcut si creano in Home Assistant.",
+                15, MUTED, false);
+        LinearLayout.LayoutParams wsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        wsLp.setMargins(0, dp(10), 0, 0);
+        widgetStatus.setLayoutParams(wsLp);
+        widgetCard.addView(widgetStatus);
+        widgetShortcutsBox = new LinearLayout(this);
+        widgetShortcutsBox.setOrientation(LinearLayout.VERTICAL);
+        widgetCard.addView(widgetShortcutsBox);
+        Button refreshWidgets = ghostButton("Aggiorna widget", TEXT);
+        refreshWidgets.setOnClickListener(v -> refreshWidgetSection());
+        widgetCard.addView(refreshWidgets);
+        root.addView(widgetCard);
+
         // --- Aggiornamenti
         LinearLayout updateCard = card();
         updateCard.addView(sectionLabel("Aggiornamenti"));
@@ -540,6 +568,9 @@ public class MainActivity extends Activity {
             deleteKey();
             currentChallenge = null;
             refreshStatus();
+            // Prefs azzerate: anche i widget devono dire "non abbinato".
+            Widgets.updateAllViews(this);
+            refreshWidgetSection();
             showChallenge(null);
             setPairingExpanded(true);
             toast("Dispositivo scollegato. Revoca anche in Home Assistant.");
@@ -875,6 +906,7 @@ public class MainActivity extends Activity {
                     setPairingExpanded(false);
                 });
                 toast("Telefono abbinato. Ora puoi confermare con l'impronta.");
+                refreshWidgetSection();
                 fetchPending(true, true);
             } catch (Exception e) {
                 toast("Abbinamento fallito: " + e.getMessage());
@@ -1097,6 +1129,114 @@ public class MainActivity extends Activity {
                         toast(message);
                     }
                 });
+    }
+
+    // ------------------------------------------------- Widget e shortcut
+
+    /**
+     * Stato backend Habix Shortcuts + shortcut disponibili, e
+     * aggiornamento dei widget. Backend assente o rete giù: lo dice
+     * onestamente e mostra gli ultimi dati noti, senza disturbare
+     * abbinamento, impronta e aggiornamenti.
+     */
+    private void refreshWidgetSection() {
+        if (widgetStatus == null) {
+            return;
+        }
+        Widgets.updateAllViews(this);
+        if (!isPaired()) {
+            widgetStatus.setText("Abbina il telefono per usare i widget "
+                    + "lista spesa e shortcut.");
+            widgetShortcutsBox.removeAllViews();
+            return;
+        }
+        inBackground(() -> {
+            try {
+                JSONObject boot = HabixApi.bootstrap(this);
+                Widgets.storeBootstrap(this, boot);
+                Widgets.updateAllViews(this);
+                main.post(() -> showWidgetSection(boot, ""));
+            } catch (HabixApi.ApiException e) {
+                prefs.edit().putString("shortcuts_bootstrap_error",
+                        e.code == 404 ? "unavailable" : "stale").apply();
+                Widgets.updateAllViews(this);
+                JSONObject cached = Widgets.cachedBootstrap(this);
+                main.post(() -> showWidgetSection(cached,
+                        e.code == 404
+                                ? "Habix Shortcuts non disponibile in "
+                                + "Home Assistant."
+                                : "Home Assistant non raggiungibile: "
+                                + e.getMessage()));
+            } catch (Exception e) {
+                prefs.edit().putString("shortcuts_bootstrap_error",
+                        "stale").apply();
+                Widgets.updateAllViews(this);
+                JSONObject cached = Widgets.cachedBootstrap(this);
+                main.post(() -> showWidgetSection(cached,
+                        "Home Assistant non raggiungibile: "
+                                + e.getMessage()));
+            }
+        });
+    }
+
+    private void showWidgetSection(JSONObject boot, String problem) {
+        if (widgetStatus == null) {
+            return;
+        }
+        widgetShortcutsBox.removeAllViews();
+        if (boot == null) {
+            widgetStatus.setText(problem.isEmpty()
+                    ? "Nessun dato dai widget finora."
+                    : problem);
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        if (!problem.isEmpty()) {
+            sb.append(problem).append(" Ultimi dati noti:\n");
+        }
+        JSONObject shopping = boot.optJSONObject("shopping");
+        if (shopping != null
+                && shopping.optBoolean("available", false)) {
+            String title = shopping.optString("title", "Lista spesa");
+            sb.append(title.isEmpty() ? "Lista spesa" : title)
+                    .append(": ").append(shopping.optInt("count", 0))
+                    .append(" da prendere.");
+        } else {
+            sb.append("Lista spesa non disponibile.");
+        }
+        JSONArray shortcuts = boot.optJSONArray("shortcuts");
+        int count = shortcuts == null ? 0 : shortcuts.length();
+        sb.append("\n").append(count == 0
+                ? "Nessuno shortcut ancora: creane uno in Home Assistant."
+                : count == 1 ? "1 shortcut disponibile:"
+                : count + " shortcut disponibili:");
+        widgetStatus.setText(sb.toString());
+        if (shortcuts != null) {
+            for (int i = 0; i < shortcuts.length(); i++) {
+                JSONObject item = shortcuts.optJSONObject(i);
+                if (item == null) {
+                    continue;
+                }
+                StringBuilder line = new StringBuilder("• ")
+                        .append(item.optString("name", "Shortcut"));
+                int steps = item.optInt("steps_count", 0);
+                if (steps > 0) {
+                    line.append(" · ").append(steps)
+                            .append(steps == 1 ? " passo" : " passi");
+                }
+                if (item.optBoolean("requires_fingerprint", false)) {
+                    line.append(" · impronta richiesta");
+                }
+                TextView row = text(line.toString(), 14, TEXT, false);
+                LinearLayout.LayoutParams lp =
+                        new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT);
+                lp.setMargins(0, dp(6), 0, 0);
+                row.setLayoutParams(lp);
+                widgetShortcutsBox.addView(row);
+            }
+        }
     }
 
     // --------------------------------------------------------- Aggiornamenti

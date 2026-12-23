@@ -1,4 +1,4 @@
-// Habix Confirm Panel v0.1.5
+// Habix Confirm Panel v0.1.6
 // Pannello utente per tutti (non solo admin), voce "Habix Confirm"
 // sempre visibile in barra laterale: ognuno scarica l'app Android,
 // abbina il proprio telefono con codice monouso generato da solo e
@@ -914,6 +914,6 @@ class HabixConfirmPanel extends HTMLElement {
     }`;
   }
 }
-const PANEL_TAG = "habix-confirm-panel-0-1-5";
+const PANEL_TAG = "habix-confirm-panel-0-1-6";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, HabixConfirmPanel);

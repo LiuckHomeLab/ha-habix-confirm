@@ -281,7 +281,18 @@ class HabixConfirmManager:
         device_id: str | None = None,
         user_id: str | None = None,
         notify_service: str | None = None,
+        notify: bool = True,
     ) -> dict[str, Any] | None:
+        """Crea una sfida monouso per il telefono dell'utente.
+
+        ``notify=True`` (default, comportamento storico di Key Vault,
+        Fracarro e pannello): la richiesta arriva sul telefono con la
+        notifica Companion. ``notify=False``: nessuna notifica
+        Companion, per richieste già in primo piano sul telefono
+        (es. widget Habix Shortcuts, che mostra subito il prompt
+        impronta); la sfida resta valida e visibile in app come
+        pendente, con la stessa scadenza e verifica firma.
+        """
         self._purge_expired()
         if device_id is None:
             matches = [
@@ -315,13 +326,16 @@ class HabixConfirmManager:
             "context_hash": context_hash(data),
             "nonce": secrets.token_hex(32),
             "expires_at": int(time.time()) + CHALLENGE_TTL_SECONDS,
+            "notify": bool(notify),
         }
         self.challenges[challenge["challenge_id"]] = challenge
         # La notifica parte sempre da qui: anche chi crea la sfida dal
         # manager (es. Key Vault) senza passare dal servizio
         # habix_confirm.request deve far arrivare la richiesta sul
         # telefono, altrimenti l'utente deve aprire l'app a mano.
-        if self.hass is not None:
+        # Eccezione esplicita notify=False: richiesta già in primo
+        # piano sul telefono (widget), nessuna notifica Companion.
+        if notify and self.hass is not None:
             self.hass.async_create_task(
                 self._async_notify(challenge, notify_service))
         return challenge
@@ -370,6 +384,19 @@ class HabixConfirmManager:
         except Exception:  # noqa: BLE001 - la sfida resta valida in app
             _LOGGER.exception(
                 "Habix Confirm: invio notifica a %s fallito", service)
+
+    def notify_service_for_user(self, user_id: str) -> str | None:
+        """Servizio Companion completo dell'utente, o None.
+
+        API pubblica per altre integrazioni Habix (es. Shortcuts, per
+        avvisare il telefono giusto senza duplicare la risoluzione):
+        restituisce ``"notify.mobile_app_..."`` solo con match
+        univoco persona -> telefono, mai un destinatario indovinato.
+        """
+        if self.hass is None or not user_id:
+            return None
+        service = self._resolve_notify_service(user_id)
+        return f"notify.{service}" if service else None
 
     def _resolve_notify_service(self, user_id: str) -> str | None:
         people = []
@@ -446,7 +473,9 @@ class HabixConfirmManager:
 
     def _schedule_clear_notification(self, challenge: dict[str, Any]) -> None:
         # Sfida chiusa: via la notifica Companion dal telefono.
-        if self.hass is not None:
+        # Con notify=False nessuna notifica è partita: niente da
+        # pulire, nessuna chiamata Companion.
+        if self.hass is not None and challenge.get("notify", True):
             self.hass.async_create_task(
                 self._async_clear_notification(challenge))
 

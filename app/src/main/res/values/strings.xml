@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_shopping_label">Lista spesa Habix</string>
+    <string name="widget_shopping_desc">Conteggio e ultimi inseriti della lista spesa, con inserimento rapido.</string>
+    <string name="widget_shortcut_label">Shortcut Habix</string>
+    <string name="widget_shortcut_desc">Un pulsante per eseguire uno shortcut configurato in Home Assistant.</string>
+    <string name="widget_grid_label">Griglia shortcut Habix</string>
+    <string name="widget_grid_desc">Fino a quattro shortcut configurati in Home Assistant, in un unico widget.</string>
+</resources>

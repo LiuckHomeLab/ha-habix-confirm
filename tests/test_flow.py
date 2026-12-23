@@ -192,10 +192,78 @@ async def main() -> None:
     assert resolve_notify_service(
         "user-ignoto", people, entity_device, devices, services) is None
 
+    # notify=False (widget in primo piano): nessuna notifica Companion
+    # schedulata, sfida valida e firmabile come le altre; default
+    # notify=True invariato (notifica schedulata, pulizia a chiusura).
+    tasks = []
+
+    class FakeStates:
+        def async_all(self, domain):
+            assert domain == "person"
+            return [types.SimpleNamespace(attributes={
+                "user_id": "user-luca", "friendly_name": "Luca Esempio",
+                "device_trackers": []})]
+
+    class FakeServices:
+        def __init__(self):
+            self.notify = {"mobile_app_telefono_luca": object(),
+                           "mobile_app_doorbell_companion_abc": object()}
+
+        def async_services(self):
+            return {"notify": self.notify}
+
+    class FakeHass:
+        def __init__(self):
+            self.states = FakeStates()
+            self.services = FakeServices()
+
+        def async_create_task(self, coro):
+            tasks.append(coro)
+            coro.close()  # non eseguita: conta solo che sia schedulata
+
+    manager.hass = FakeHass()
+    code3 = manager.create_pairing_code("user-luca")
+    paired3 = await manager.async_pair(code3, "Telefono widget",
+                                       public_b64)
+    assert paired3
+    quiet = manager.create_challenge(
+        action_id="habix_shortcuts.run", title="Esegui shortcut",
+        description="", data={}, user_id="user-luca", notify=False)
+    assert quiet and quiet["notify"] is False
+    assert tasks == [], "notify=False non deve schedulare notifiche"
+    assert manager.pending_for_device(paired3["device_id"])
+    sig = private_key.sign(canonical_payload(quiet),
+                           ec.ECDSA(hashes.SHA256()))
+    assert manager.respond(paired3["device_id"], quiet["challenge_id"],
+                           base64.b64encode(sig).decode())
+    # Solo il salvataggio stato: nessuna pulizia notifica Companion.
+    assert len(tasks) == 1
+    tasks.clear()
+    loud = manager.create_challenge(
+        action_id="fracarro.disarm", title="Disarma", description="",
+        data={}, user_id="user-luca")
+    assert loud and loud["notify"] is True
+    assert len(tasks) == 1, "default: notifica Companion schedulata"
+    tasks.clear()
+    assert manager.reject(paired3["device_id"], loud["challenge_id"])
+    assert len(tasks) == 1, "default: pulizia notifica a chiusura"
+    tasks.clear()
+    # notify_service_for_user: nome completo, match univoco o None.
+    assert manager.notify_service_for_user("user-luca") == \
+        "notify.mobile_app_telefono_luca"
+    assert manager.notify_service_for_user("user-ignoto") is None
+    assert manager.notify_service_for_user("") is None
+    manager.hass.services.notify["mobile_app_luca_secondo"] = object()
+    assert manager.notify_service_for_user("user-luca") is None, \
+        "match ambiguo: mai indovinare il destinatario"
+    manager.hass = None
+    assert manager.notify_service_for_user("user-luca") is None
+
     print("PASS: abbinamento, firma, replay, chiave sbagliata, rifiuto, "
           "revoca, notifica Companion per utente, pannello self-service "
           "(propri telefoni, rinomina/revoca isolate, codice rigenerato, "
-          "esiti prova, più telefoni)")
+          "esiti prova, più telefoni, notify=False senza notifica "
+          "Companion, notify_service_for_user)")
 
 
 asyncio.run(main())
