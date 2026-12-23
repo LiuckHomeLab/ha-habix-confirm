@@ -222,8 +222,13 @@ public class MainActivity extends Activity {
         }
         prefs.edit().putBoolean("notification_permission_asked", true)
                 .apply();
-        requestPermissions(new String[]{
-                android.Manifest.permission.POST_NOTIFICATIONS}, 4105);
+        try {
+            requestPermissions(new String[]{
+                    android.Manifest.permission.POST_NOTIFICATIONS}, 4105);
+        } catch (RuntimeException ignored) {
+            // Se il sistema blocca la richiesta, l'app resta usabile:
+            // mancherà solo la notifica di aggiornamento.
+        }
     }
 
     @Override

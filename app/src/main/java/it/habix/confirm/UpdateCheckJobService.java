@@ -60,33 +60,43 @@ public class UpdateCheckJobService extends JobService {
 
     /** Programma (o riprogramma) il controllo giornaliero. */
     static void schedule(Context ctx) {
-        JobScheduler scheduler = (JobScheduler) ctx.getSystemService(
-                Context.JOB_SCHEDULER_SERVICE);
-        if (scheduler == null) {
-            return;
+        try {
+            JobScheduler scheduler = (JobScheduler) ctx.getSystemService(
+                    Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler == null) {
+                return;
+            }
+            JobInfo job = new JobInfo.Builder(JOB_ID,
+                    new ComponentName(ctx, UpdateCheckJobService.class))
+                    .setPeriodic(PERIOD_MS, FLEX_MS)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true)
+                    .build();
+            scheduler.schedule(job);
+        } catch (RuntimeException ignored) {
+            // Alcuni telefoni (MIUI/HyperOS) bloccano avvio in
+            // background/autostart: il controllo giornaliero è
+            // opzionale e non deve mai far crashare l'app.
         }
-        JobInfo job = new JobInfo.Builder(JOB_ID,
-                new ComponentName(ctx, UpdateCheckJobService.class))
-                .setPeriodic(PERIOD_MS, FLEX_MS)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPersisted(true)
-                .build();
-        scheduler.schedule(job);
     }
 
     private static void scheduleRetry(Context ctx) {
-        JobScheduler scheduler = (JobScheduler) ctx.getSystemService(
-                Context.JOB_SCHEDULER_SERVICE);
-        if (scheduler == null) {
-            return;
+        try {
+            JobScheduler scheduler = (JobScheduler) ctx.getSystemService(
+                    Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler == null) {
+                return;
+            }
+            JobInfo job = new JobInfo.Builder(JOB_ID_RETRY,
+                    new ComponentName(ctx, UpdateCheckJobService.class))
+                    .setMinimumLatency(15L * 60 * 1000)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true)
+                    .build();
+            scheduler.schedule(job);
+        } catch (RuntimeException ignored) {
+            // Come schedule(): mai crashare per un controllo opzionale.
         }
-        JobInfo job = new JobInfo.Builder(JOB_ID_RETRY,
-                new ComponentName(ctx, UpdateCheckJobService.class))
-                .setMinimumLatency(15L * 60 * 1000)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPersisted(true)
-                .build();
-        scheduler.schedule(job);
     }
 
     @Override
@@ -208,6 +218,11 @@ public class UpdateCheckJobService extends JobService {
                 .setContentIntent(pending)
                 .setAutoCancel(true)
                 .build();
-        manager.notify(4104, notification);
+        try {
+            manager.notify(4104, notification);
+        } catch (RuntimeException ignored) {
+            // Permesso revocato tra controllo e invio, o blocco
+            // notifiche del produttore: niente crash.
+        }
     }
 }
