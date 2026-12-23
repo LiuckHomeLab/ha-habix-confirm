@@ -197,7 +197,33 @@ public class MainActivity extends Activity {
         // dedicata. Dal deep link niente controlli: non ritardare.
         if (!isTransparentConfirm()) {
             refreshWidgetSection();
+            // Controllo aggiornamenti in background circa giornaliero
+            // (JobScheduler): programmato a ogni apertura manuale,
+            // mai dal deep link di una sfida.
+            UpdateCheckJobService.schedule(this);
+            requestNotificationPermissionOnce();
         }
+    }
+
+    /** Permesso notifiche (Android 13+) per l'avviso aggiornamento:
+     *  chiesto una volta, senza bloccare nulla se negato. */
+    private void requestNotificationPermissionOnce() {
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            return;
+        }
+        if (checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS)
+                == android.content.pm.PackageManager
+                        .PERMISSION_GRANTED) {
+            return;
+        }
+        if (prefs.getBoolean("notification_permission_asked", false)) {
+            return;
+        }
+        prefs.edit().putBoolean("notification_permission_asked", true)
+                .apply();
+        requestPermissions(new String[]{
+                android.Manifest.permission.POST_NOTIFICATIONS}, 4105);
     }
 
     @Override
@@ -521,7 +547,11 @@ public class MainActivity extends Activity {
         LinearLayout widgetCard = card();
         widgetCard.addView(sectionLabel("Widget e shortcut"));
         widgetStatus = text(
-                "Widget lista spesa e shortcut da mettere in home. "
+                "Widget lista spesa, shortcut, Rifiuti, Promemoria e "
+                        + "Casa a colpo d'occhio da mettere in home. "
+                        + "Rifiuti/Promemoria/Casa richiedono Habix "
+                        + "Confirm 0.1.8 in Home Assistant, con "
+                        + "Rifiuti e Promemoria installati. "
                 + "Gli shortcut si creano in Home Assistant.",
                 15, MUTED, false);
         LinearLayout.LayoutParams wsLp = new LinearLayout.LayoutParams(
@@ -724,6 +754,29 @@ public class MainActivity extends Activity {
         if (ACTION_INSTALL_RESULT.equals(intent.getAction())) {
             handleInstallResult(intent);
             return;
+        }
+        if (intent.getBooleanExtra(
+                UpdateCheckJobService.EXTRA_OPEN_UPDATE, false)
+                && !isTransparentConfirm()) {
+            // Tocco sulla notifica aggiornamento: controllo subito e
+            // sezione Aggiornamenti in evidenza.
+            returnToCaller = false;
+            checkForUpdates(true);
+            if (updateStatus != null) {
+                updateStatus.post(() -> {
+                    android.view.ViewParent parent =
+                            updateStatus.getParent();
+                    while (parent instanceof android.view.View) {
+                        ((android.view.View) parent)
+                                .requestRectangleOnScreen(
+                                        new android.graphics.Rect(
+                                                0, 0,
+                                                updateStatus.getWidth(),
+                                                updateStatus.getHeight()));
+                        parent = parent.getParent();
+                    }
+                });
+            }
         }
         Uri data = intent.getData();
         if (Intent.ACTION_MAIN.equals(intent.getAction())) {
@@ -1580,6 +1633,13 @@ public class MainActivity extends Activity {
         }
         inBackground(() -> {
             try {
+                try {
+                    HomeWidgets.storeHome(this, HabixApi.home(this));
+                } catch (HabixApi.ApiException homeError) {
+                    HomeWidgets.storeHomeError(this, homeError.code);
+                } catch (Exception homeError) {
+                    HomeWidgets.storeHomeError(this, 0);
+                }
                 JSONObject boot = HabixApi.bootstrap(this);
                 Widgets.storeBootstrap(this, boot);
                 Widgets.updateAllViews(this);
@@ -1638,6 +1698,13 @@ public class MainActivity extends Activity {
                 ? "Nessuno shortcut ancora: creane uno in Home Assistant."
                 : count == 1 ? "1 shortcut disponibile:"
                 : count + " shortcut disponibili:");
+        String homeNote = HomeWidgets.homeNote(this);
+        if (!homeNote.isEmpty()) {
+            sb.append("\nWidget Casa: ").append(homeNote);
+        } else {
+            sb.append("\nWidget Casa aggiornati (Rifiuti, "
+                    + "Promemoria, Casa a colpo d'occhio).");
+        }
         widgetStatus.setText(sb.toString());
         if (shortcuts != null) {
             for (int i = 0; i < shortcuts.length(); i++) {

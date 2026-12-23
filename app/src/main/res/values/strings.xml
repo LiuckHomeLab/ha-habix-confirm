@@ -6,4 +6,10 @@
     <string name="widget_shortcut_desc">Un pulsante per eseguire uno shortcut configurato in Home Assistant.</string>
     <string name="widget_grid_label">Griglia shortcut Habix</string>
     <string name="widget_grid_desc">Fino a quattro shortcut configurati in Home Assistant, in un unico widget.</string>
+    <string name="widget_waste_label">Rifiuti Habix</string>
+    <string name="widget_waste_desc">Raccolta di oggi e domani, pannolini inclusi, con Segna fuori o ritirato.</string>
+    <string name="widget_reminders_label">Promemoria Habix</string>
+    <string name="widget_reminders_desc">I tuoi promemoria da gestire, con Fatto e Rimanda di un’ora.</string>
+    <string name="widget_home_label">Casa a colpo d’occhio</string>
+    <string name="widget_home_desc">Allarme, basculante, rifiuti e promemoria in un unico widget.</string>
 </resources>

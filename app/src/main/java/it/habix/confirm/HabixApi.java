@@ -94,8 +94,64 @@ final class HabixApi {
                 null);
     }
 
+    // --- Widget Casa (Habix Confirm 0.1.8+): stesso token telefono.
+    // 404 = backend HA vecchio: il widget dichiara che serve
+    // aggiornare Home Assistant, senza rompersi.
+
+    static JSONObject home(Context ctx) throws Exception {
+        return http(ctx, "GET", "/api/habix_confirm/phone/home", null,
+                "Aggiorna Home Assistant: per i widget Casa serve "
+                        + "Habix Confirm 0.1.8 o successiva.");
+    }
+
+    static JSONObject wasteOut(Context ctx) throws Exception {
+        return http(ctx, "POST",
+                "/api/habix_confirm/phone/waste/out",
+                new JSONObject(), HOME_OLD);
+    }
+
+    static JSONObject wasteReturned(Context ctx) throws Exception {
+        return http(ctx, "POST",
+                "/api/habix_confirm/phone/waste/returned",
+                new JSONObject(), HOME_OLD);
+    }
+
+    static JSONObject reminderDone(Context ctx, String reminderId)
+            throws Exception {
+        return http(ctx, "POST",
+                "/api/habix_confirm/phone/reminders/"
+                        + encode(reminderId) + "/done",
+                new JSONObject(), HOME_OLD);
+    }
+
+    static JSONObject reminderSnooze(Context ctx, String reminderId,
+                                     int minutes) throws Exception {
+        return http(ctx, "POST",
+                "/api/habix_confirm/phone/reminders/"
+                        + encode(reminderId) + "/snooze",
+                new JSONObject().put("minutes", minutes), HOME_OLD);
+    }
+
+    private static final String HOME_OLD =
+            "Aggiorna Home Assistant: per i widget Casa serve "
+                    + "Habix Confirm 0.1.8 o successiva.";
+
+    static String baseUrl(Context ctx) {
+        String base = prefs(ctx).getString("ha_url", "");
+        return base == null ? "" : base;
+    }
+
     private static JSONObject http(Context ctx, String method,
                                    String path, JSONObject body)
+            throws Exception {
+        return http(ctx, method, path, body,
+                "Habix Shortcuts non disponibile in "
+                        + "Home Assistant.");
+    }
+
+    private static JSONObject http(Context ctx, String method,
+                                   String path, JSONObject body,
+                                   String notFoundMessage)
             throws Exception {
         SharedPreferences p = prefs(ctx);
         String base = p.getString("ha_url", "");
@@ -142,9 +198,7 @@ final class HabixApi {
             String detail = json.optString("error",
                     json.optString("message", ""));
             if (code == 404) {
-                throw new ApiException(code,
-                        "Habix Shortcuts non disponibile in "
-                                + "Home Assistant.");
+                throw new ApiException(code, notFoundMessage);
             }
             throw new ApiException(code, "Home Assistant ha risposto "
                     + code + (detail.isEmpty() ? "." : ": " + detail));

@@ -19,6 +19,12 @@ from .const import (
     PANEL_ICON, PANEL_TITLE, PANEL_URL, PANEL_URL_PATH, VERSION,
 )
 from .manager import HabixConfirmManager
+from .phone_home import (
+    REMINDER_DONE_METHODS, REMINDER_DOMAIN, REMINDER_SNOOZE_METHODS,
+    WASTE_DOMAIN, WASTE_OUT_METHODS, WASTE_RETURNED_METHODS,
+    PhoneHomeError, async_home_payload, clean_options, module_action,
+    module_summary, reminder_values,
+)
 from .websocket import async_register_websocket
 
 _LOGGER = logging.getLogger(__name__)
@@ -74,13 +80,28 @@ async def _is_admin(hass: HomeAssistant, call: ServiceCall) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     manager = HabixConfirmManager(hass)
     await manager.async_load()
+    # Opzioni «Casa» (entità allarme/basculante per i widget):
+    # aggiornate a caldo da opzioni integrazione e pannello, senza
+    # riavvio né ricaricamento dell'entry.
+    manager.home_options = clean_options(dict(entry.options))
     hass.data[DOMAIN] = manager
+
+    async def _options_updated(
+            hass_: HomeAssistant, entry_: ConfigEntry) -> None:
+        manager.home_options = clean_options(dict(entry_.options))
+
+    entry.async_on_unload(entry.add_update_listener(_options_updated))
 
     hass.http.register_view(PairView())
     hass.http.register_view(AuthKeyView())
     hass.http.register_view(PendingView())
     hass.http.register_view(RespondView())
     hass.http.register_view(RejectView())
+    hass.http.register_view(PhoneHomeView())
+    hass.http.register_view(PhoneWasteOutView())
+    hass.http.register_view(PhoneWasteReturnedView())
+    hass.http.register_view(PhoneReminderDoneView())
+    hass.http.register_view(PhoneReminderSnoozeView())
 
     async def create_pairing_code(call: ServiceCall) -> ServiceResponse:
         if not await _is_admin(hass, call):
@@ -275,3 +296,141 @@ class RejectView(_BaseView):
         })
         return self.json({"ok": True,
                           "auth_method": challenge.get("auth_method")})
+
+
+# ------------------------------------------------------ widget Casa
+# Endpoint telefono autenticati con lo stesso token del telefono
+# abbinato: l'utente è quello del device, mai un parametro. Rifiuti
+# e promemoria sono delegati ai phone_api dei moduli Habix; moduli
+# assenti => sezioni available False (GET) o 503 onesto (azioni).
+
+
+class _PhoneView(_BaseView):
+    def _user_id(self, request: web.Request) -> str | None:
+        found = self._device(request)
+        if not found:
+            return None
+        _, device = found
+        user_id = device.get("user_id")
+        return user_id if isinstance(user_id, str) and user_id else ""
+
+    async def _body(self, request: web.Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - corpo vuoto/non JSON
+            return {}
+        return body if isinstance(body, dict) else {}
+
+    def _auth_error(self, user_id: str | None) -> web.Response | None:
+        if user_id is None:
+            return self.json(
+                {"error": "Dispositivo non autorizzato"}, 401)
+        if not user_id:
+            return self.json(
+                {"error": "Telefono senza utente associato"}, 403)
+        return None
+
+
+class PhoneHomeView(_PhoneView):
+    """GET riepilogo Casa: rifiuti, promemoria, allarme, basculante."""
+
+    url = "/api/habix_confirm/phone/home"
+    name = "api:habix_confirm:phone_home"
+
+    async def get(self, request: web.Request) -> web.Response:
+        user_id = self._user_id(request)
+        error = self._auth_error(user_id)
+        if error is not None:
+            return error
+        hass = request.app["hass"]
+        manager = _manager(hass)
+        payload = await async_home_payload(
+            hass, getattr(manager, "home_options", {}), user_id)
+        payload["version"] = VERSION
+        return self.json(payload)
+
+
+class _PhoneWasteView(_PhoneView):
+    _methods: tuple[str, ...] = ()
+
+    async def post(self, request: web.Request) -> web.Response:
+        user_id = self._user_id(request)
+        error = self._auth_error(user_id)
+        if error is not None:
+            return error
+        hass = request.app["hass"]
+        try:
+            result = await module_action(
+                hass, WASTE_DOMAIN, self._methods,
+                {"user_id": user_id}, "Rifiuti")
+        except PhoneHomeError as err:
+            return self.json({"error": err.message}, err.status)
+        return self.json({
+            **result,
+            "waste": await module_summary(
+                hass, WASTE_DOMAIN, user_id, "Rifiuti"),
+        })
+
+
+class PhoneWasteOutView(_PhoneWasteView):
+    url = "/api/habix_confirm/phone/waste/out"
+    name = "api:habix_confirm:phone_waste_out"
+    _methods = WASTE_OUT_METHODS
+
+
+class PhoneWasteReturnedView(_PhoneWasteView):
+    url = "/api/habix_confirm/phone/waste/returned"
+    name = "api:habix_confirm:phone_waste_returned"
+    _methods = WASTE_RETURNED_METHODS
+
+
+class _PhoneReminderView(_PhoneView):
+    _methods: tuple[str, ...] = ()
+    _snooze = False
+
+    async def post(self, request: web.Request,
+                   reminder_id: str) -> web.Response:
+        user_id = self._user_id(request)
+        error = self._auth_error(user_id)
+        if error is not None:
+            return error
+        if not reminder_id:
+            return self.json({"error": "Promemoria non trovato"}, 404)
+        hass = request.app["hass"]
+        minutes = None
+        if self._snooze:
+            body = await self._body(request)
+            raw = body.get("minutes", 60)
+            try:
+                minutes = int(raw)
+            except (TypeError, ValueError):
+                return self.json(
+                    {"error": "Minuti di rinvio non validi"}, 400)
+            if minutes <= 0 or minutes > 7 * 24 * 60:
+                return self.json(
+                    {"error": "Minuti di rinvio non validi"}, 400)
+        try:
+            result = await module_action(
+                hass, REMINDER_DOMAIN, self._methods,
+                reminder_values(reminder_id, user_id, minutes),
+                "Promemoria")
+        except PhoneHomeError as err:
+            return self.json({"error": err.message}, err.status)
+        return self.json({
+            **result,
+            "reminders": await module_summary(
+                hass, REMINDER_DOMAIN, user_id, "Promemoria"),
+        })
+
+
+class PhoneReminderDoneView(_PhoneReminderView):
+    url = "/api/habix_confirm/phone/reminders/{reminder_id}/done"
+    name = "api:habix_confirm:phone_reminder_done"
+    _methods = REMINDER_DONE_METHODS
+
+
+class PhoneReminderSnoozeView(_PhoneReminderView):
+    url = "/api/habix_confirm/phone/reminders/{reminder_id}/snooze"
+    name = "api:habix_confirm:phone_reminder_snooze"
+    _methods = REMINDER_SNOOZE_METHODS
+    _snooze = True

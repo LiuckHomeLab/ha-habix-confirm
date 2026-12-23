@@ -1,4 +1,4 @@
-// Habix Confirm Panel v0.1.7
+// Habix Confirm Panel v0.1.8
 // Pannello utente per tutti (non solo admin), voce "Habix Confirm"
 // sempre visibile in barra laterale: ognuno scarica l'app Android,
 // abbina il proprio telefono con codice monouso generato da solo e
@@ -499,6 +499,7 @@ class HabixConfirmPanel extends HTMLElement {
       else if (act === "pair-back") { this._leavePairing(); this._render(); }
       else if (act === "manage") { this._view = "manage"; this._render(); }
       else if (act === "active") { this._view = "active"; this._render(); }
+      else if (act === "home-save") await this._saveHome();
       else if (act === "test") await this._test(deviceId);
       else if (act === "rename-start") {
         this._renamingId = deviceId; this._render();
@@ -591,6 +592,7 @@ class HabixConfirmPanel extends HTMLElement {
         <button class="btn secondary" data-act="pair">
           Ho installato l'app → Abbina telefono</button>
       </div>
+      ${this._homeHtml()}
       <p class="note">Sei su computer? Apri questa pagina dal telefono,
       oppure inquadra il codice QR nella schermata di abbinamento.</p>`;
   }
@@ -665,6 +667,54 @@ class HabixConfirmPanel extends HTMLElement {
           ${printSvg(20, "#fff", 1.8)}Prova conferma ora</button>
       </div>`;
   }
+  _homeHtml() {
+    const home = this._status?.home;
+    if (!home?.is_admin) return "";
+    const draft = this._homeDraft || {};
+    const options = (candidates, current) => {
+      const list = [...(candidates || [])];
+      if (current && !list.some((c) => c.entity_id === current))
+        list.unshift({ entity_id: current, name: current });
+      return `<option value="">Non configurato</option>` +
+        list.map((c) => `<option value="${esc(c.entity_id)}"` +
+          `${c.entity_id === current ? " selected" : ""}>` +
+          `${esc(c.name)}</option>`).join("");
+    };
+    const alarm = "alarm_entity" in draft
+      ? draft.alarm_entity : home.alarm_entity || "";
+    const garage = "garage_cover_entity" in draft
+      ? draft.garage_cover_entity : home.garage_cover_entity || "";
+    return `
+      <div class="card">
+        <h3>Widget Casa</h3>
+        <p class="muted">Allarme e basculante mostrati nel widget
+        «Casa a colpo d'occhio» dell'app Habix Home. Senza scelta il
+        widget dichiara «Non configurato».</p>
+        <label class="field">Allarme
+          <select id="home-alarm">${options(
+            home.alarm_candidates, alarm)}</select></label>
+        <label class="field">Basculante / garage
+          <select id="home-garage">${options(
+            home.garage_candidates, garage)}</select></label>
+        <button class="btn secondary" data-act="home-save">
+          Salva entità Casa</button>
+      </div>`;
+  }
+  async _saveHome() {
+    const alarm = this.shadowRoot.querySelector("#home-alarm")?.value || "";
+    const garage =
+      this.shadowRoot.querySelector("#home-garage")?.value || "";
+    // Bozza conservata: un errore non cancella le scelte fatte.
+    this._homeDraft = { alarm_entity: alarm,
+      garage_cover_entity: garage };
+    const { home } = await this._ws("set_home_entities", {
+      alarm_entity: alarm || null,
+      garage_cover_entity: garage || null,
+    });
+    this._status.home = home;
+    this._homeDraft = null;
+    this._say("Entità Casa salvate per i widget");
+  }
   _activeHtml() {
     return `
       ${this._devices().map((d) => this._deviceCardHtml(d)).join("")}
@@ -684,6 +734,7 @@ class HabixConfirmPanel extends HTMLElement {
             aprire altre app.</li>
         </ul>
       </div>
+      ${this._homeHtml()}
       <p class="note">Gli aggiornamenti dell'app arrivano dentro
       Habix Confirm: quando ce n'è uno nuovo, te lo propone lei.
       ${this._status?.app_version
@@ -758,7 +809,7 @@ class HabixConfirmPanel extends HTMLElement {
     const root = this.shadowRoot;
     // Conserva quanto già digitato (rinomina) a ogni ridisegno.
     const typed = new Map();
-    root.querySelectorAll("input[id]").forEach((field) =>
+    root.querySelectorAll("input[id],select[id]").forEach((field) =>
       typed.set(field.id, field.value));
     let body = "";
     if (this._view === "loading")
@@ -927,11 +978,11 @@ class HabixConfirmPanel extends HTMLElement {
     .field{display:block;font-size:12px;letter-spacing:.06em;
       text-transform:uppercase;color:#7D838A;font-weight:800;
       margin-top:16px}
-    .field input{width:100%;background:#141516;
+    .field input,.field select{width:100%;background:#141516;
       border:1px solid rgba(255,255,255,.09);color:#F5F5F5;border-radius:12px;
       padding:11px 12px;font:inherit;font-size:15px;margin-top:6px;
       text-transform:none;letter-spacing:normal;font-weight:400}
-    .field input:focus{outline:none;border-color:#4A7D8F}
+    .field input:focus,.field select:focus{outline:none;border-color:#4A7D8F}
     .warn-note{background:rgba(251,191,36,.07);
       border:1px solid rgba(251,191,36,.35);border-radius:16px;
       padding:14px 16px;font-size:14px;line-height:1.5;color:#FDE68A}
@@ -972,6 +1023,6 @@ class HabixConfirmPanel extends HTMLElement {
     }`;
   }
 }
-const PANEL_TAG = "habix-confirm-panel-0-1-7";
+const PANEL_TAG = "habix-confirm-panel-0-1-8";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, HabixConfirmPanel);

@@ -27,6 +27,11 @@ abstract class HabixWidgetProvider extends AppWidgetProvider {
         super.onReceive(context, intent);
         if (Widgets.ACTION_REFRESH.equals(intent.getAction())) {
             refreshAsync(context);
+        } else if (HomeWidgets.ACTION_HOME_ACTION
+                .equals(intent.getAction())) {
+            final PendingResult pending = goAsync();
+            HomeWidgets.performAction(context, intent,
+                    pending::finish);
         }
     }
 

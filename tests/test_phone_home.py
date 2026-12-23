@@ -1,0 +1,212 @@
+"""Test backend Casa/widget fuori da HA: aggregazione, delega, errori."""
+
+import asyncio
+import importlib.util
+import sys
+import types
+
+pkg = types.ModuleType("habix_confirm")
+pkg.__path__ = ["custom_components/habix_confirm"]
+sys.modules.setdefault("habix_confirm", pkg)
+spec = importlib.util.spec_from_file_location(
+    "habix_confirm.phone_home",
+    "custom_components/habix_confirm/phone_home.py")
+ph = importlib.util.module_from_spec(spec)
+sys.modules["habix_confirm.phone_home"] = ph
+spec.loader.exec_module(ph)
+
+
+class State:
+    def __init__(self, state, name=None):
+        self.state = state
+        self.attributes = {"friendly_name": name} if name else {}
+
+
+class States:
+    def __init__(self, mapping):
+        self.mapping = mapping
+
+    def get(self, entity_id):
+        return self.mapping.get(entity_id)
+
+
+class Hass:
+    def __init__(self, data=None, states=None):
+        self.data = data or {}
+        self.states = States(states or {})
+
+
+class WasteApi:
+    def __init__(self):
+        self.calls = []
+
+    async def async_summary(self, user_id):
+        self.calls.append(("summary", user_id))
+        return {"today": [{"type": "umido", "label": "Umido"}],
+                "bin_out": False}
+
+    async def async_mark_out(self, user_id):
+        self.calls.append(("out", user_id))
+        return {"ok": True, "bin_out": True}
+
+    async def async_mark_returned(self, user_id):
+        self.calls.append(("returned", user_id))
+        return {"ok": True, "bin_out": False}
+
+
+class ReminderApi:
+    def __init__(self):
+        self.calls = []
+
+    async def async_summary(self, user_id):
+        return {"pending": [{"id": "r1", "title": "Vitamina"}],
+                "pending_count": 1}
+
+    async def async_done(self, reminder_id, user_id):
+        self.calls.append(("done", reminder_id, user_id))
+        if reminder_id == "altri":
+            raise PermissionError("Non è un tuo promemoria")
+        if reminder_id == "inesistente":
+            raise LookupError(reminder_id)
+        return {"ok": True}
+
+    async def async_snooze(self, occ_id, user_id, minutes=60):
+        self.calls.append(("snooze", occ_id, user_id, minutes))
+        return {"ok": True, "minutes": minutes}
+
+
+async def main() -> None:
+    # Moduli mancanti + nessuna entità: mai rompere, tutto dichiarato.
+    payload = await ph.async_home_payload(Hass(), {}, "user-luca")
+    assert payload["waste"]["available"] is False
+    assert payload["waste"]["configured"] is False
+    assert payload["reminders"]["available"] is False
+    assert payload["home"]["alarm"]["configured"] is False
+    assert payload["home"]["alarm"]["label"] == "Non configurato"
+    assert payload["home"]["garage"]["entity_id"] is None
+
+    # Aggregazione completa con stati italiani e toni.
+    waste, reminders = WasteApi(), ReminderApi()
+    hass = Hass(
+        data={"serit_rifiuti": {"phone_api": waste},
+              "reminder_hub": {"phone_api": reminders}},
+        states={
+            "alarm_control_panel.casa": State("armed_away", "Allarme"),
+            "cover.basculante": State("open", "Basculante"),
+        })
+    options = {"alarm_entity": "alarm_control_panel.casa",
+               "garage_cover_entity": "cover.basculante",
+               "altro": "ignorato"}
+    payload = await ph.async_home_payload(hass, options, "user-luca")
+    assert payload["waste"]["available"] is True
+    assert payload["waste"]["today"][0]["label"] == "Umido"
+    assert payload["reminders"]["pending_count"] == 1
+    alarm = payload["home"]["alarm"]
+    assert alarm["label"] == "Inserito · fuori casa"
+    assert alarm["tone"] == "warn" and alarm["available"] is True
+    garage = payload["home"]["garage"]
+    assert garage["label"] == "Aperta" and garage["name"] == "Basculante"
+    assert ("summary", "user-luca") in waste.calls
+
+    # Entità configurata ma assente/indisponibile: onesto, non crash.
+    payload = await ph.async_home_payload(
+        Hass(states={"cover.x": State("unavailable")}),
+        {"alarm_entity": "alarm_control_panel.manca",
+         "garage_cover_entity": "cover.x"}, "u")
+    assert payload["home"]["alarm"]["label"] == "Entità non trovata"
+    assert payload["home"]["alarm"]["configured"] is True
+    assert payload["home"]["garage"]["available"] is False
+    assert payload["home"]["garage"]["label"] == "Non disponibile"
+
+    # Opzioni ripulite: vuoti e tipi strani scartati, nessun default.
+    assert ph.clean_options({"alarm_entity": "  ",
+                             "garage_cover_entity": 3}) == {}
+    assert ph.clean_options(None) == {}
+    assert ph.clean_options(
+        {"alarm_entity": " alarm_control_panel.casa "}) == {
+            "alarm_entity": "alarm_control_panel.casa"}
+
+    # Delega azioni rifiuti/promemoria con utente dal device.
+    result = await ph.module_action(
+        hass, ph.WASTE_DOMAIN, ph.WASTE_OUT_METHODS,
+        {"user_id": "user-luca"}, "Rifiuti")
+    assert result["bin_out"] is True
+    result = await ph.module_action(
+        hass, ph.WASTE_DOMAIN, ph.WASTE_RETURNED_METHODS,
+        {"user_id": "user-luca"}, "Rifiuti")
+    assert result["bin_out"] is False
+    result = await ph.module_action(
+        hass, ph.REMINDER_DOMAIN, ph.REMINDER_DONE_METHODS,
+        ph.reminder_values("r1", "user-luca"), "Promemoria")
+    assert result["ok"] is True
+    result = await ph.module_action(
+        hass, ph.REMINDER_DOMAIN, ph.REMINDER_SNOOZE_METHODS,
+        ph.reminder_values("r1", "user-luca", 60), "Promemoria")
+    assert result["minutes"] == 60
+    assert ("snooze", "r1", "user-luca", 60) in reminders.calls
+
+    # Errori onesti: 403 altrui, 404 inesistente, 503 modulo assente.
+    for reminder_id, status in (("altri", 403), ("inesistente", 404)):
+        try:
+            await ph.module_action(
+                hass, ph.REMINDER_DOMAIN, ph.REMINDER_DONE_METHODS,
+                ph.reminder_values(reminder_id, "user-luca"),
+                "Promemoria")
+            raise AssertionError("doveva sollevare PhoneHomeError")
+        except ph.PhoneHomeError as err:
+            assert err.status == status, (reminder_id, err.status)
+    try:
+        await ph.module_action(
+            Hass(), ph.WASTE_DOMAIN, ph.WASTE_OUT_METHODS,
+            {"user_id": "u"}, "Rifiuti")
+        raise AssertionError("doveva sollevare PhoneHomeError")
+    except ph.PhoneHomeError as err:
+        assert err.status == 503
+
+    # ValueError modulo: inesistente 404, incoerente 409.
+    class ValueApi:
+        async def async_done(self, user_id, reminder_id):
+            raise ValueError("Promemoria inesistente")
+
+        async def async_mark_out(self, user_id):
+            raise ValueError("Bidone già ritirato")
+
+    hass2 = Hass(data={"reminder_hub": {"phone_api": ValueApi()},
+                       "serit_rifiuti": {"phone_api": ValueApi()}})
+    for domain, methods, values, status in (
+            (ph.REMINDER_DOMAIN, ph.REMINDER_DONE_METHODS,
+             ph.reminder_values("x", "u"), 404),
+            (ph.WASTE_DOMAIN, ph.WASTE_OUT_METHODS,
+             {"user_id": "u"}, 409)):
+        try:
+            await ph.module_action(hass2, domain, methods, values, "X")
+            raise AssertionError("doveva sollevare PhoneHomeError")
+        except ph.PhoneHomeError as err:
+            assert err.status == status, err.status
+
+    # Modulo che esplode nel riepilogo: sezione non disponibile.
+    class Broken:
+        async def async_summary(self, user_id):
+            raise RuntimeError("boom")
+
+    payload = await ph.async_home_payload(
+        Hass(data={"serit_rifiuti": {"phone_api": Broken()}}),
+        {}, "u")
+    assert payload["waste"]["available"] is False
+    assert payload["waste"]["configured"] is True
+
+    # Etichette principali allarme/basculante.
+    assert ph.entity_payload(
+        State("disarmed"), "alarm_control_panel.x", "alarm"
+    )["label"] == "Disarmato"
+    assert ph.entity_payload(
+        State("triggered"), "alarm_control_panel.x", "alarm"
+    )["tone"] == "alert"
+    assert ph.entity_payload(
+        State("closed"), "cover.x", "garage")["tone"] == "ok"
+
+    print("test_phone_home: OK")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

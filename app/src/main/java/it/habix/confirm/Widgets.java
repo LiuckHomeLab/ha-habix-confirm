@@ -195,6 +195,15 @@ final class Widgets {
                         .putString(KEY_BOOTSTRAP_ERROR, "stale")
                         .apply();
             }
+            // Widget Casa: indipendenti da Shortcuts, un errore qui
+            // non deve nascondere spesa/shortcut e viceversa.
+            try {
+                HomeWidgets.storeHome(app, HabixApi.home(app));
+            } catch (HabixApi.ApiException e) {
+                HomeWidgets.storeHomeError(app, e.code);
+            } catch (Exception e) {
+                HomeWidgets.storeHomeError(app, 0);
+            }
             updateAllViews(app);
             if (onDone != null) {
                 onDone.run();
@@ -210,6 +219,7 @@ final class Widgets {
                 new ComponentName(ctx, ShortcutWidgetProvider.class)));
         updateGrid(ctx, manager, manager.getAppWidgetIds(
                 new ComponentName(ctx, ShortcutGridWidgetProvider.class)));
+        HomeWidgets.updateAll(ctx, manager);
     }
 
     // ------------------------------------------------------------ intents

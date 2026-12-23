@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="@drawable/widget_bg"
+    android:padding="14dp">
+    <LinearLayout
+        android:id="@+id/widget_header"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <ImageView android:layout_width="22dp" android:layout_height="22dp"
+            android:src="@drawable/ic_trash" />
+        <TextView android:id="@+id/widget_title"
+            android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:layout_marginStart="8dp"
+            android:text="Rifiuti" android:textSize="16sp" android:textStyle="bold"
+            android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
+        <ImageView android:layout_width="18dp" android:layout_height="18dp"
+            android:src="@drawable/ic_refresh" />
+    </LinearLayout>
+
+    <TextView android:id="@+id/waste_headline"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="6dp" android:text="Caricamento…"
+        android:textSize="15sp" android:textStyle="bold" android:textColor="#F5F5F5"
+        android:maxLines="2" android:ellipsize="end" />
+    <TextView android:id="@+id/waste_line1"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="2dp" android:textSize="15sp"
+        android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/waste_line2"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="2dp" android:textSize="15sp"
+        android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/waste_line3"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="2dp" android:textSize="15sp"
+        android:textColor="#F5F5F5" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/widget_status"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="4dp" android:textSize="12sp"
+        android:textColor="#FBBF24" android:maxLines="3" android:ellipsize="end" />
+
+    <TextView android:id="@+id/waste_action"
+        android:layout_width="match_parent" android:layout_height="44dp"
+        android:layout_marginTop="8dp" android:background="@drawable/widget_button_bg"
+        android:gravity="center" android:text="Segna fuori" android:textSize="16sp"
+        android:textStyle="bold" android:textColor="#FFFFFF" />
+</LinearLayout>

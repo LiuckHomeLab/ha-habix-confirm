@@ -1,1 +1,29 @@
-{"config":{"abort":{"already_configured":"Habix Confirm è già configurata."},"step":{"user":{"description":"Conferma identità dal telefono (impronta o PIN del telefono), per allarme, Key Vault e automazioni.","title":"Habix Confirm"}}}}
+{
+  "config": {
+    "abort": {
+      "already_configured": "Habix Confirm è già configurata."
+    },
+    "step": {
+      "user": {
+        "title": "Habix Confirm",
+        "description": "Conferma identità dal telefono (impronta o PIN del telefono), per allarme, Key Vault e automazioni. Entità mostrate nel widget «Casa a colpo d'occhio» dell'app Habix Home. Opzionali: senza scelta il widget dichiara «Non configurato».",
+        "data": {
+          "alarm_entity": "Allarme (widget Casa)",
+          "garage_cover_entity": "Basculante / garage (widget Casa)"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Widget Casa",
+        "description": "Entità mostrate nel widget «Casa a colpo d'occhio» dell'app Habix Home. Opzionali: senza scelta il widget dichiara «Non configurato». Puoi cambiarle anche dal pannello Habix Confirm (solo amministratore).",
+        "data": {
+          "alarm_entity": "Allarme (widget Casa)",
+          "garage_cover_entity": "Basculante / garage (widget Casa)"
+        }
+      }
+    }
+  }
+}

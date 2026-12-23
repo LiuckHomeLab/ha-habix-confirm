@@ -34,8 +34,16 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
   altrimenti PIN (Android 11+ per legarlo a ogni firma). La chiave
   impronta si invalida se si registra una nuova impronta.
   Grafica Habix e aggiornamenti in-app da GitHub. Widget Home:
-  lista spesa, shortcut singolo **1×1 tipo icona** (ridimensionabile)
-  e griglia fino a quattro shortcut.
+  lista spesa, shortcut singolo **1×1 tipo icona** (ridimensionabile),
+  griglia fino a quattro shortcut, **Rifiuti 2×2** (tipi colorati,
+  pannolini, Segna fuori/ritirato), **Promemoria 2×2** (propri,
+  Fatto, Rimanda 1h, Nuovo apre Reminder Hub in HA) e **Casa a
+  colpo d'occhio 4×2** (allarme, basculante, rifiuti, promemoria),
+  tutti ridimensionabili, aggiornamento periodico 30 minuti + tocco,
+  cache ultimo dato. **I widget Rifiuti/Promemoria/Casa funzionano
+  dopo l'installazione in HA di Habix Confirm 0.1.8 con Waste
+  Collection Calendar e Reminder Hub aggiornati**; con backend
+  vecchio dichiarano che serve aggiornare Home Assistant.
 - `app-version.json` — canale di aggiornamento dell'app: versione,
   URL APK e SHA-256 letti dall'app all'apertura. La versione
   dell'app è indipendente da quella dell'integrazione HA: un
@@ -47,6 +55,8 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
   Dopo la build aggiorna `app-version.json` con versione, URL e
   SHA-256 del nuovo APK.
 - `tests/test_flow.py` — flusso completo simulato fuori da HA.
+- `tests/test_phone_home.py` — backend Casa/widget: aggregazione,
+  moduli mancanti, delega azioni, errori, opzioni.
 
 ## Uso
 
@@ -104,6 +114,46 @@ volta Android chiede di autorizzare Habix Home a installare app).
 L'aggiornamento si installa sopra l'app esistente: abbinamento e
 chiave di conferma restano. Dal deep link di una sfida il controllo
 aggiornamenti non parte, per non ritardare la conferma.
+
+In più l'app controlla gli aggiornamenti **in background circa una
+volta al giorno** (JobScheduler di sistema, nessuna dipendenza:
+periodo 24 ore con finestra flessibile 6 ore, solo con rete,
+persistente tra riavvii; Android può rimandarlo per risparmio
+batteria, quindi cadenza reale circa giornaliera, non a orario
+esatto). Se c'è una versione nuova arriva una notifica locale
+**una sola volta per versione** («Habix Home aggiornamento
+disponibile»); il tocco apre l'app sulla sezione Aggiornamenti.
+Mai durante una conferma impronta (controllo rimandato di 15
+minuti). Permesso notifiche Android 13+ chiesto una volta senza
+bloccare l'app: se negato, niente notifica ma controllo manuale
+invariato.
+
+## Widget Casa: backend telefono
+
+Opzioni generiche dell'integrazione (config flow, opzioni o card
+«Widget Casa» del pannello, solo amministratore): `alarm_entity`
+(selettore allarme) e `garage_cover_entity` (selettore cover),
+nessun default personale.
+
+Endpoint autenticati con il token del telefono abbinato (utente dal
+device, mai un parametro):
+
+- `GET /api/habix_confirm/phone/home` — aggrega `waste` da
+  `hass.data["serit_rifiuti"]["phone_api"].async_summary(user_id)`,
+  `reminders` da
+  `hass.data["reminder_hub"]["phone_api"].async_summary(user_id)` e
+  `home.alarm`/`home.garage`
+  (`available/configured/entity_id/name/state/label/tone`, etichette
+  italiane). Moduli assenti o entità non configurate ⇒ sezione
+  `available: false` / «Non configurato», mai rotture.
+- `POST /api/habix_confirm/phone/waste/out` e `.../waste/returned`
+  — delegano al `phone_api` Rifiuti (idempotenti lato modulo).
+- `POST /api/habix_confirm/phone/reminders/{id}/done` e
+  `.../reminders/{id}/snooze` (minuti, default 60) — delegano al
+  `phone_api` Reminder Hub, che verifica proprietà dell'utente.
+
+Errori onesti: 401 token assente/non valido, 403 non consentito,
+404 non trovato, 503 modulo assente/non disponibile.
 
 ## API per altre integrazioni Habix
 

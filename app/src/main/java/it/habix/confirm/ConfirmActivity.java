@@ -44,6 +44,12 @@ public class ConfirmActivity extends MainActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Segna challenge in corso: il controllo aggiornamenti in
+        // background si rimanda, mai disturbare l'impronta.
+        getSharedPreferences("habix_confirm", MODE_PRIVATE).edit()
+                .putLong(UpdateCheckJobService.PREF_CHALLENGE_ACTIVE_AT,
+                        System.currentTimeMillis())
+                .apply();
         super.onCreate(savedInstanceState);
         if (!isPaired()) {
             // Senza abbinamento il prompt non può partire: apri la
@@ -58,6 +64,14 @@ public class ConfirmActivity extends MainActivity {
      * breve sopra HA, rifiuto in HA se c'è una richiesta da
      * chiudere, poi chiusura totale. Niente UI da gestire.
      */
+    @Override
+    protected void onDestroy() {
+        getSharedPreferences("habix_confirm", MODE_PRIVATE).edit()
+                .remove(UpdateCheckJobService.PREF_CHALLENGE_ACTIVE_AT)
+                .apply();
+        super.onDestroy();
+    }
+
     @Override
     protected void handleFlowError(String message,
                                    JSONObject challengeToReject) {

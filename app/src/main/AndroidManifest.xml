@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="it.habix.confirm"
-    android:versionCode="13"
-    android:versionName="0.3.5">
+    android:versionCode="14"
+    android:versionName="0.3.6">
 
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34" />
 
@@ -12,6 +12,11 @@
     <!-- Aggiornamenti APK diretto da GitHub: installer di sistema,
          conferma finale sempre dell'utente. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Notifica aggiornamento disponibile (controllo circa
+         giornaliero in background); se negato l'app funziona uguale. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Riprogrammare controllo aggiornamenti e widget al riavvio. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <uses-feature android:name="android.hardware.fingerprint" android:required="false" />
 
@@ -86,7 +91,24 @@
             </intent-filter>
         </activity>
 
-        <!-- Widget: lista spesa, shortcut singolo, griglia shortcut.
+        <!-- Controllo aggiornamenti in background circa giornaliero
+             (JobScheduler, solo con rete) + riprogrammazione al
+             riavvio. Mai durante una conferma impronta. -->
+        <service
+            android:name=".UpdateCheckJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Widget: lista spesa, shortcut singolo, griglia shortcut,
+             rifiuti, promemoria, Casa a colpo d'occhio.
              Aggiornamento periodico 30 minuti dichiarato negli
              appwidget-provider in res/xml. -->
         <receiver
@@ -124,6 +146,45 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_grid_info" />
+        </receiver>
+        <receiver
+            android:name=".WasteWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_waste_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="it.habix.confirm.WIDGET_REFRESH" />
+                <action android:name="it.habix.confirm.HOME_WIDGET_ACTION" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_waste_info" />
+        </receiver>
+        <receiver
+            android:name=".ReminderWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_reminders_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="it.habix.confirm.WIDGET_REFRESH" />
+                <action android:name="it.habix.confirm.HOME_WIDGET_ACTION" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_reminders_info" />
+        </receiver>
+        <receiver
+            android:name=".HomeOverviewWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_home_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="it.habix.confirm.WIDGET_REFRESH" />
+                <action android:name="it.habix.confirm.HOME_WIDGET_ACTION" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_home_info" />
         </receiver>
     </application>
 </manifest>
