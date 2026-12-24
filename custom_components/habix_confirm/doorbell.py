@@ -1,0 +1,1691 @@
+"""Backend generico «Habix Citofono» (prototipo FCM, fasi 1-3).
+
+Un citofono qualsiasi già presente in Home Assistant (entità evento
+di suonata, camera, snapshot, serratura) diventa una chiamata sul
+telefono abbinato Habix Home:
+
+1. l'evento di suonata crea una sessione di chiamata con TTL e manda
+   una push FCM data-only ad alta priorità ai telefoni abbinati degli
+   utenti autorizzati (token FCM registrati dall'app, persistenti);
+2. l'app, autenticata col token del telefono abbinato (stesso
+   pairing Habix Confirm), legge lo stato sessione, lo snapshot e
+   può aprire (idempotente, con feedback dello stato serratura) o
+   rifiutare; esito propagato agli altri telefoni via FCM update;
+3. signaling WebRTC inoltrato alla camera HA (config/offer/answer/
+   candidate/close) con polling HTTP dei messaggi in arrivo.
+
+Nessun default personale: entità, utenti e credenziali Firebase
+arrivano solo dalle opzioni dell'integrazione scelte
+dall'amministratore. La credenziale service account (percorso file
+consigliato, oppure contenuto JSON nelle opzioni) non viene mai
+loggata, restituita all'app o scritta fuori dalle opzioni HA.
+
+Questo modulo non importa Home Assistant a livello di modulo: usa
+duck-typing su ``hass`` (states/services/bus/data) e importa le API
+camera solo al momento dell'uso, così la logica è testabile fuori
+da HA con oggetti finti. Nessuna dipendenza nuova: FCM HTTP v1 con
+OAuth2 service account firmato RS256 via ``cryptography`` (già usata
+da Habix Confirm) e HTTP via sessione aiohttp di HA.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import inspect
+import json
+import logging
+import re
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+
+from .const import EVENT_DOORBELL_ENDED, EVENT_DOORBELL_RING
+
+_LOGGER = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------- opzioni
+OPT_DOORBELL_ENABLED = "doorbell_enabled"
+OPT_DOORBELL_EVENT_ENTITY = "doorbell_event_entity"
+OPT_DOORBELL_CAMERA_ENTITY = "doorbell_camera_entity"
+OPT_DOORBELL_SNAPSHOT_ENTITY = "doorbell_snapshot_entity"
+OPT_DOORBELL_LOCK_ENTITY = "doorbell_lock_entity"
+OPT_DOORBELL_REJECT_SERVICE = "doorbell_reject_service"
+OPT_DOORBELL_RING_EVENT_TYPES = "doorbell_ring_event_types"
+OPT_DOORBELL_AUTHORIZED_USERS = "doorbell_authorized_users"
+OPT_DOORBELL_SESSION_TTL = "doorbell_session_ttl_seconds"
+OPT_FIREBASE_PROJECT_ID = "firebase_project_id"
+OPT_FIREBASE_SA_PATH = "firebase_service_account_path"
+OPT_FIREBASE_SA_JSON = "firebase_service_account_json"
+# Solo nel form opzioni: rimuove il JSON salvato (campo vuoto = tieni).
+OPT_FIREBASE_SA_JSON_CLEAR = "firebase_service_account_json_clear"
+
+DOORBELL_OPTION_KEYS = (
+    OPT_DOORBELL_ENABLED, OPT_DOORBELL_EVENT_ENTITY,
+    OPT_DOORBELL_CAMERA_ENTITY, OPT_DOORBELL_SNAPSHOT_ENTITY,
+    OPT_DOORBELL_LOCK_ENTITY, OPT_DOORBELL_REJECT_SERVICE,
+    OPT_DOORBELL_RING_EVENT_TYPES, OPT_DOORBELL_AUTHORIZED_USERS,
+    OPT_DOORBELL_SESSION_TTL, OPT_FIREBASE_PROJECT_ID,
+    OPT_FIREBASE_SA_PATH, OPT_FIREBASE_SA_JSON,
+)
+
+DEFAULT_SESSION_TTL_SECONDS = 120
+MIN_SESSION_TTL_SECONDS = 30
+MAX_SESSION_TTL_SECONDS = 600
+
+FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
+FCM_SEND_URL = "https://fcm.googleapis.com/v1/projects/{project}/messages:send"
+DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
+
+_ENTITY_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
+_SERVICE_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
+_PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{4,62}$")
+
+# Stati sessione: ringing è l'unico «attivo»; gli altri sono esiti
+# conservati fino a scadenza TTL così gli altri telefoni vedono
+# perché la chiamata è finita (polling + push update).
+STATE_RINGING = "ringing"
+STATE_OPENED = "opened"
+STATE_REJECTED = "rejected"
+STATE_EXPIRED = "expired"
+TERMINAL_STATES = (STATE_REJECTED, STATE_EXPIRED)
+
+
+class DoorbellError(Exception):
+    """Errore onesto verso il telefono, con status HTTP e codice."""
+
+    def __init__(self, status: int, message: str,
+                 code: str = "doorbell_error",
+                 extra: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.code = code
+        self.extra = extra or {}
+
+
+def _clean_entity(raw: Any, domains: tuple[str, ...]) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip().lower()
+    if not value or not _ENTITY_RE.match(value):
+        return None
+    return value if value.split(".", 1)[0] in domains else None
+
+
+def parse_service_account(raw: Any) -> dict[str, Any]:
+    """Valida un service account Firebase; ritorna i soli campi utili.
+
+    Solleva DoorbellError(400) con messaggio generico: mai eco del
+    contenuto (contiene la chiave privata) in errori o log.
+    """
+    data = raw
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise DoorbellError(
+                400, "JSON service account Firebase non valido.",
+                "invalid_firebase_json") from None
+    if not isinstance(data, dict):
+        raise DoorbellError(
+            400, "JSON service account Firebase non valido.",
+            "invalid_firebase_json")
+    if data.get("type") not in (None, "service_account"):
+        raise DoorbellError(
+            400, "Il JSON Firebase non è un service account.",
+            "invalid_firebase_json")
+    email = data.get("client_email")
+    private_key = data.get("private_key")
+    if not isinstance(email, str) or "@" not in email \
+            or not isinstance(private_key, str) \
+            or "BEGIN PRIVATE KEY" not in private_key:
+        raise DoorbellError(
+            400, "JSON service account Firebase incompleto "
+            "(client_email/private_key).", "invalid_firebase_json")
+    # La chiave deve essere caricabile ora, non alla prima suonata.
+    try:
+        serialization.load_pem_private_key(
+            private_key.encode(), password=None)
+    except (ValueError, TypeError):
+        raise DoorbellError(
+            400, "Chiave privata Firebase non valida.",
+            "invalid_firebase_json") from None
+    token_uri = data.get("token_uri") or DEFAULT_TOKEN_URI
+    if not isinstance(token_uri, str) \
+            or not token_uri.startswith("https://"):
+        token_uri = DEFAULT_TOKEN_URI
+    project_id = data.get("project_id")
+    return {
+        "client_email": email.strip(),
+        "private_key": private_key,
+        "private_key_id": data.get("private_key_id")
+        if isinstance(data.get("private_key_id"), str) else None,
+        "project_id": project_id.strip()
+        if isinstance(project_id, str) and project_id.strip() else None,
+        "token_uri": token_uri,
+    }
+
+
+def clean_doorbell_options(
+        raw: Any, existing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Opzioni citofono ripulite, nessun default personale.
+
+    ``raw`` è l'input del form (o le opzioni salvate a runtime);
+    ``existing`` sono le opzioni salvate quando si salva dal form:
+    il JSON service account è write-only, campo vuoto = conserva
+    quello salvato, rimozione solo col flag esplicito di cancellazione.
+    Entità/testi vuoti = rimossi. Utenti autorizzati vuoti = tutti
+    gli utenti con telefono abbinato (dichiarato nel form).
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    existing = existing if isinstance(existing, dict) else {}
+    out: dict[str, Any] = {}
+
+    if raw.get(OPT_DOORBELL_ENABLED) is True:
+        out[OPT_DOORBELL_ENABLED] = True
+    for key, domains in (
+            (OPT_DOORBELL_EVENT_ENTITY, ("event", "binary_sensor")),
+            (OPT_DOORBELL_CAMERA_ENTITY, ("camera",)),
+            (OPT_DOORBELL_SNAPSHOT_ENTITY, ("camera", "image")),
+            (OPT_DOORBELL_LOCK_ENTITY, ("lock",))):
+        entity = _clean_entity(raw.get(key), domains)
+        if entity:
+            out[key] = entity
+    service = raw.get(OPT_DOORBELL_REJECT_SERVICE)
+    if isinstance(service, str) and _SERVICE_RE.match(
+            service.strip().lower()):
+        out[OPT_DOORBELL_REJECT_SERVICE] = service.strip().lower()
+    types_raw = raw.get(OPT_DOORBELL_RING_EVENT_TYPES)
+    if isinstance(types_raw, (list, tuple)):
+        types = [str(t).strip().lower() for t in types_raw]
+    elif isinstance(types_raw, str):
+        types = [t.strip().lower() for t in types_raw.split(",")]
+    else:
+        types = []
+    types = [t for t in dict.fromkeys(types) if t][:20]
+    if types:
+        out[OPT_DOORBELL_RING_EVENT_TYPES] = types
+    users_raw = raw.get(OPT_DOORBELL_AUTHORIZED_USERS)
+    if isinstance(users_raw, (list, tuple)):
+        users = [str(u).strip() for u in users_raw if str(u).strip()]
+        users = list(dict.fromkeys(users))[:50]
+        if users:
+            out[OPT_DOORBELL_AUTHORIZED_USERS] = users
+    try:
+        ttl = int(raw.get(OPT_DOORBELL_SESSION_TTL)
+                  or DEFAULT_SESSION_TTL_SECONDS)
+    except (TypeError, ValueError):
+        ttl = DEFAULT_SESSION_TTL_SECONDS
+    out[OPT_DOORBELL_SESSION_TTL] = max(
+        MIN_SESSION_TTL_SECONDS, min(MAX_SESSION_TTL_SECONDS, ttl))
+    project = raw.get(OPT_FIREBASE_PROJECT_ID)
+    if isinstance(project, str) and _PROJECT_RE.match(
+            project.strip().lower()):
+        out[OPT_FIREBASE_PROJECT_ID] = project.strip().lower()
+    path = raw.get(OPT_FIREBASE_SA_PATH)
+    if isinstance(path, str) and path.strip():
+        out[OPT_FIREBASE_SA_PATH] = path.strip()
+    # Credenziale contenuto: nuovo valore validato, vuoto conserva,
+    # flag clear rimuove. A runtime raw == opzioni salvate: il JSON
+    # presente viene rivalidato e tenuto.
+    if raw.get(OPT_FIREBASE_SA_JSON_CLEAR) is True:
+        pass
+    else:
+        candidate = raw.get(OPT_FIREBASE_SA_JSON)
+        if isinstance(candidate, str) and candidate.strip():
+            parse_service_account(candidate)  # valida, solleva se rotto
+            out[OPT_FIREBASE_SA_JSON] = candidate.strip()
+        elif isinstance(existing.get(OPT_FIREBASE_SA_JSON), str) \
+                and existing[OPT_FIREBASE_SA_JSON].strip():
+            out[OPT_FIREBASE_SA_JSON] = \
+                existing[OPT_FIREBASE_SA_JSON].strip()
+    return out
+
+
+def public_doorbell_options(options: dict[str, Any]) -> dict[str, Any]:
+    """Vista redatta delle opzioni: mai credenziali, solo presenza."""
+    try:
+        opts = clean_doorbell_options(options)
+    except DoorbellError:
+        # Credenziale salvata rotta: vista redatta senza sollevarla.
+        opts = {k: v for k, v in dict(options).items()
+                if k != OPT_FIREBASE_SA_JSON}
+        opts[OPT_FIREBASE_SA_JSON] = "presente"
+    return {
+        "enabled": bool(opts.get(OPT_DOORBELL_ENABLED)),
+        "event_entity": opts.get(OPT_DOORBELL_EVENT_ENTITY),
+        "camera_entity": opts.get(OPT_DOORBELL_CAMERA_ENTITY),
+        "snapshot_entity": opts.get(OPT_DOORBELL_SNAPSHOT_ENTITY),
+        "lock_entity": opts.get(OPT_DOORBELL_LOCK_ENTITY),
+        "reject_service": opts.get(OPT_DOORBELL_REJECT_SERVICE),
+        "ring_event_types": opts.get(OPT_DOORBELL_RING_EVENT_TYPES, []),
+        "authorized_users": opts.get(OPT_DOORBELL_AUTHORIZED_USERS, []),
+        "session_ttl_seconds": opts.get(
+            OPT_DOORBELL_SESSION_TTL, DEFAULT_SESSION_TTL_SECONDS),
+        "firebase_project_id": opts.get(OPT_FIREBASE_PROJECT_ID),
+        "firebase_configured": bool(
+            opts.get(OPT_FIREBASE_SA_PATH)
+            or opts.get(OPT_FIREBASE_SA_JSON)),
+        "firebase_credential_source": (
+            "path" if opts.get(OPT_FIREBASE_SA_PATH)
+            else "options" if opts.get(OPT_FIREBASE_SA_JSON) else None),
+    }
+
+
+# ------------------------------------------------------------------- FCM
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def build_service_account_jwt(
+        credential: dict[str, Any], now: float) -> str:
+    """JWT RS256 per OAuth2 (scope firebase.messaging)."""
+    header: dict[str, Any] = {"alg": "RS256", "typ": "JWT"}
+    if credential.get("private_key_id"):
+        header["kid"] = credential["private_key_id"]
+    claims = {
+        "iss": credential["client_email"],
+        "sub": credential["client_email"],
+        "scope": FCM_SCOPE,
+        "aud": credential.get("token_uri") or DEFAULT_TOKEN_URI,
+        "iat": int(now),
+        "exp": int(now) + 3600,
+    }
+    signing_input = (
+        f"{_b64url(json.dumps(header, separators=(',', ':')).encode())}"
+        f".{_b64url(json.dumps(claims, separators=(',', ':')).encode())}"
+    ).encode()
+    key = serialization.load_pem_private_key(
+        credential["private_key"].encode(), password=None)
+    signature = key.sign(
+        signing_input, padding.PKCS1v15(), hashes.SHA256())
+    return f"{signing_input.decode()}.{_b64url(signature)}"
+
+
+def fcm_message_payload(
+        token: str, data: dict[str, str], *, ttl_seconds: int,
+        collapse_key: str, priority: str = "HIGH") -> dict[str, Any]:
+    """Messaggio FCM HTTP v1 data-only: l'app costruisce la UI chiamata.
+
+    Niente blocco ``notification``: in background Android consegna il
+    data message all'app, che mostra la schermata chiamata a tutto
+    schermo; un notification message lo disegnerebbe il sistema.
+    """
+    return {"message": {
+        "token": token,
+        "data": {str(k): str(v) for k, v in data.items()},
+        "android": {
+            "priority": priority,
+            "ttl": f"{max(0, int(ttl_seconds))}s",
+            "collapse_key": collapse_key,
+        },
+    }}
+
+
+async def _http_post_json(
+        session: Any, url: str, *, json_body: Any = None,
+        form: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = 10.0) -> tuple[int, Any]:
+    """POST con sessione aiohttp (o fake nei test); ritorna (status, json).
+
+    Il corpo di risposta non viene mai loggato: potrebbe contenere
+    dettagli non necessari. Solo status e codici errore strutturati.
+    """
+    kwargs: dict[str, Any] = {"headers": headers or {}}
+    if json_body is not None:
+        kwargs["json"] = json_body
+    if form is not None:
+        kwargs["data"] = form
+
+    async def _do() -> tuple[int, Any]:
+        result = session.post(url, **kwargs)
+        if inspect.isawaitable(result):
+            result = await result
+        if hasattr(result, "__aenter__"):
+            async with result as response:
+                return response.status, await _response_json(response)
+        return result.status, await _response_json(result)
+
+    return await asyncio.wait_for(_do(), timeout=timeout)
+
+
+async def _response_json(response: Any) -> Any:
+    try:
+        payload = response.json()
+        if inspect.isawaitable(payload):
+            payload = await payload
+        return payload
+    except Exception:  # noqa: BLE001 - corpo non JSON: conta lo status
+        return None
+
+
+def _fcm_error_code(payload: Any) -> str | None:
+    """errorCode FCM v1 (es. UNREGISTERED) dal corpo errore, se presente."""
+    if not isinstance(payload, dict):
+        return None
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return None
+    for detail in error.get("details") or []:
+        if isinstance(detail, dict) and detail.get("errorCode"):
+            return str(detail["errorCode"])
+    return str(error["status"]) if error.get("status") else None
+
+
+class FcmClient:
+    """Client FCM HTTP v1 con OAuth2 service account, token in cache.
+
+    ``session`` è la sessione aiohttp di HA (o un fake nei test).
+    Credenziale e token FCM non finiscono mai nei log.
+    """
+
+    def __init__(self, session: Any, credential: dict[str, Any],
+                 project_id: str,
+                 now: Callable[[], float] = time.time) -> None:
+        self._session = session
+        self._credential = credential
+        self._project_id = project_id
+        self._now = now
+        self._access_token: str | None = None
+        self._access_expires_at = 0.0
+        self._token_lock = asyncio.Lock()
+
+    @property
+    def fingerprint(self) -> str:
+        raw = (self._credential.get("client_email", "")
+               + self._credential.get("private_key", "")
+               + self._project_id)
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    async def _async_access_token(self, force: bool = False) -> str:
+        async with self._token_lock:
+            if not force and self._access_token \
+                    and self._access_expires_at > self._now() + 60:
+                return self._access_token
+            assertion = build_service_account_jwt(
+                self._credential, self._now())
+            status, payload = await _http_post_json(
+                self._session,
+                self._credential.get("token_uri") or DEFAULT_TOKEN_URI,
+                form={
+                    "grant_type":
+                        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                    "assertion": assertion,
+                })
+            token = payload.get("access_token") \
+                if isinstance(payload, dict) else None
+            if status != 200 or not isinstance(token, str) or not token:
+                raise DoorbellError(
+                    503, "Autenticazione Firebase fallita "
+                    f"(HTTP {status}). Controlla il service account.",
+                    "firebase_auth_failed")
+            try:
+                expires_in = int(payload.get("expires_in") or 3600)
+            except (TypeError, ValueError):
+                expires_in = 3600
+            self._access_token = token
+            self._access_expires_at = self._now() + expires_in
+            return token
+
+    async def async_send(
+            self, token: str, data: dict[str, str], *,
+            ttl_seconds: int, collapse_key: str,
+            priority: str = "HIGH") -> dict[str, Any]:
+        """Invia a un token; esito strutturato, mai eccezione per token morto."""
+        url = FCM_SEND_URL.format(project=self._project_id)
+        body = fcm_message_payload(
+            token, data, ttl_seconds=ttl_seconds,
+            collapse_key=collapse_key, priority=priority)
+        for attempt in (0, 1):
+            access = await self._async_access_token(force=attempt == 1)
+            status, payload = await _http_post_json(
+                self._session, url, json_body=body,
+                headers={"Authorization": f"Bearer {access}"})
+            if status == 401 and attempt == 0:
+                continue  # access token scaduto/revocato: rinnova e riprova
+            code = _fcm_error_code(payload)
+            return {
+                "ok": status == 200,
+                "status": status,
+                "error_code": code,
+                "unregistered": code == "UNREGISTERED",
+            }
+        return {"ok": False, "status": 401, "error_code": "UNAUTHENTICATED",
+                "unregistered": False}  # pragma: no cover
+
+
+def _safe_clean_options(options: Any) -> dict[str, Any]:
+    """Clean a runtime: credenziale rotta non blocca l'integrazione."""
+    try:
+        return clean_doorbell_options(options or {})
+    except DoorbellError:
+        _LOGGER.warning(
+            "Habix Citofono: JSON service account Firebase nelle "
+            "opzioni non valido, push disattivate finché non viene "
+            "corretto")
+        raw = {k: v for k, v in dict(options or {}).items()
+               if k != OPT_FIREBASE_SA_JSON}
+        return clean_doorbell_options(raw)
+
+
+# --------------------------------------------------------------- manager
+class DoorbellManager:
+    """Sessione chiamata, token FCM persistenti, azioni telefono.
+
+    ``confirm_manager`` è l'HabixConfirmManager: dispositivi abbinati
+    e loro utenti. ``store`` è lo Store HA dedicato ai token FCM
+    (chiave separata dai dispositivi), iniettabile nei test.
+    """
+
+    def __init__(
+            self, hass: Any, confirm_manager: Any,
+            options: dict[str, Any] | None = None,
+            store: Any = None, http_session: Any = None,
+            now: Callable[[], float] = time.time,
+            lock_wait_seconds: float = 3.0,
+            snapshot_cache_seconds: float = 8.0) -> None:
+        self.hass = hass
+        self._confirm = confirm_manager
+        self.options = _safe_clean_options(options)
+        self._store = store
+        self._http_session = http_session
+        self._now = now
+        self._lock_wait_seconds = lock_wait_seconds
+        self._snapshot_cache_seconds = snapshot_cache_seconds
+        # device_id -> {token, user_id, platform, app_version, updated_at}
+        self.fcm_tokens: dict[str, dict[str, Any]] = {}
+        self._session: dict[str, Any] | None = None
+        self._last_session: dict[str, Any] | None = None
+        self._webrtc: dict[str, dict[str, Any]] = {}
+        self._unsub_state: Callable[[], None] | None = None
+        self._expiry_handle: Any = None
+        self._action_lock = asyncio.Lock()
+        self._snapshot_lock = asyncio.Lock()
+        self._snapshot_cache: dict[str, Any] | None = None
+        self._fcm_client: FcmClient | None = None
+        self._fcm_fingerprint: str | None = None
+
+    # ------------------------------------------------------------ opzioni
+    @property
+    def enabled(self) -> bool:
+        return bool(self.options.get(OPT_DOORBELL_ENABLED))
+
+    def _opt(self, key: str) -> Any:
+        return self.options.get(key)
+
+    def capabilities(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "event_configured": bool(self._opt(OPT_DOORBELL_EVENT_ENTITY)),
+            "camera_configured": bool(
+                self._opt(OPT_DOORBELL_CAMERA_ENTITY)),
+            "snapshot_configured": bool(
+                self._opt(OPT_DOORBELL_SNAPSHOT_ENTITY)
+                or self._opt(OPT_DOORBELL_CAMERA_ENTITY)),
+            "lock_configured": bool(self._opt(OPT_DOORBELL_LOCK_ENTITY)),
+            "reject_configured": bool(
+                self._opt(OPT_DOORBELL_REJECT_SERVICE)),
+            "firebase_configured": bool(
+                self._opt(OPT_FIREBASE_SA_PATH)
+                or self._opt(OPT_FIREBASE_SA_JSON)),
+            "session_ttl_seconds": self.options.get(
+                OPT_DOORBELL_SESSION_TTL, DEFAULT_SESSION_TTL_SECONDS),
+        }
+
+    def is_authorized(self, user_id: str | None) -> bool:
+        if not user_id:
+            return False
+        allowed = self.options.get(OPT_DOORBELL_AUTHORIZED_USERS) or []
+        # Vuoto = tutti gli utenti con telefono abbinato.
+        return not allowed or user_id in allowed
+
+    def _require_authorized(self, user_id: str | None) -> None:
+        if not self.enabled:
+            raise DoorbellError(
+                503, "Citofono non attivo: un amministratore deve "
+                "attivarlo nelle opzioni Habix Confirm.",
+                "doorbell_disabled")
+        if not self.is_authorized(user_id):
+            raise DoorbellError(
+                403, "Utente non autorizzato al citofono.",
+                "doorbell_not_authorized")
+
+    async def async_update_options(
+            self, options: dict[str, Any]) -> None:
+        old_entity = self._opt(OPT_DOORBELL_EVENT_ENTITY)
+        self.options = _safe_clean_options(options)
+        self._fcm_client = None
+        self._fcm_fingerprint = None
+        self._snapshot_cache = None
+        if not self.enabled:
+            self._cancel_expiry()
+            if self._session and \
+                    self._session["state"] == STATE_RINGING:
+                self._finish_session(STATE_EXPIRED, reason="disabled")
+        if self._opt(OPT_DOORBELL_EVENT_ENTITY) != old_entity \
+                or not self.enabled:
+            self._unsubscribe()
+        self._subscribe()
+
+    # --------------------------------------------------------- persistenza
+    async def async_load(self) -> None:
+        if self._store is not None:
+            data = await self._store.async_load() or {}
+            tokens = data.get("fcm_tokens")
+            if isinstance(tokens, dict):
+                self.fcm_tokens = {
+                    str(device_id): entry
+                    for device_id, entry in tokens.items()
+                    if isinstance(entry, dict) and entry.get("token")
+                    and entry.get("user_id")}
+        self._prune_tokens()
+        self._subscribe()
+
+    async def _async_save_tokens(self) -> None:
+        if self._store is not None:
+            await self._store.async_save(
+                {"fcm_tokens": self.fcm_tokens})
+
+    def _prune_tokens(self) -> None:
+        """Via token di telefoni revocati o utenti non più autorizzati."""
+        devices = getattr(self._confirm, "devices", {}) or {}
+        self.fcm_tokens = {
+            device_id: entry
+            for device_id, entry in self.fcm_tokens.items()
+            if device_id in devices
+            and devices[device_id].get("user_id") == entry.get("user_id")
+            and self.is_authorized(entry.get("user_id"))}
+
+    async def async_register_fcm(
+            self, device_id: str, user_id: str, token: Any,
+            platform: Any = "android",
+            app_version: Any = None) -> dict[str, Any]:
+        self._require_authorized(user_id)
+        if not isinstance(token, str) or not (20 <= len(token) <= 4096) \
+                or any(char.isspace() for char in token):
+            raise DoorbellError(
+                400, "Token FCM non valido.", "invalid_fcm_token")
+        entry = {
+            "token": token,
+            "user_id": user_id,
+            "platform": platform if platform in ("android", "ios")
+            else "android",
+            "app_version": app_version
+            if isinstance(app_version, str)
+            and re.fullmatch(r"[0-9]+(\.[0-9]+){0,3}", app_version)
+            else None,
+            "updated_at": int(self._now()),
+        }
+        self.fcm_tokens[device_id] = entry
+        await self._async_save_tokens()
+        # Mai eco del token nella risposta.
+        return {"ok": True, "registered": True,
+                "platform": entry["platform"],
+                "updated_at": entry["updated_at"],
+                "capabilities": self.capabilities()}
+
+    async def async_unregister_fcm(
+            self, device_id: str, user_id: str) -> dict[str, Any]:
+        entry = self.fcm_tokens.get(device_id)
+        if entry and entry.get("user_id") == user_id:
+            del self.fcm_tokens[device_id]
+            await self._async_save_tokens()
+        return {"ok": True, "registered": False}
+
+    # -------------------------------------------------------------- ascolto
+    def _subscribe(self) -> None:
+        if self._unsub_state is not None or not self.enabled:
+            return
+        entity_id = self._opt(OPT_DOORBELL_EVENT_ENTITY)
+        bus = getattr(self.hass, "bus", None)
+        if not entity_id or bus is None:
+            return
+        self._unsub_state = bus.async_listen(
+            "state_changed", self._on_state_changed)
+
+    def _unsubscribe(self) -> None:
+        if self._unsub_state is not None:
+            try:
+                self._unsub_state()
+            except Exception:  # noqa: BLE001
+                pass
+            self._unsub_state = None
+
+    async def async_unload(self) -> None:
+        self._unsubscribe()
+        self._cancel_expiry()
+        for webrtc_id in list(self._webrtc):
+            self._close_webrtc(webrtc_id)
+
+    def _on_state_changed(self, event: Any) -> None:
+        data = getattr(event, "data", None)
+        if not isinstance(data, dict):
+            data = event if isinstance(event, dict) else {}
+        if data.get("entity_id") != self._opt(OPT_DOORBELL_EVENT_ENTITY):
+            return
+        if not self.is_ring_transition(
+                data.get("old_state"), data.get("new_state")):
+            return
+        attrs = getattr(data.get("new_state"), "attributes", None) or {}
+        coro = self.async_handle_ring(
+            source="entity",
+            event_type=attrs.get("event_type"))
+        hass = self.hass
+        if hass is not None and hasattr(hass, "async_create_task"):
+            hass.async_create_task(coro)
+        else:  # pragma: no cover - fuori HA nei test si chiama diretto
+            asyncio.get_running_loop().create_task(coro)
+
+    def is_ring_transition(self, old_state: Any, new_state: Any) -> bool:
+        """Suonata vera: mai allo startup, mai unavailable/unknown."""
+        if old_state is None or new_state is None:
+            return False
+        entity_id = self._opt(OPT_DOORBELL_EVENT_ENTITY) or ""
+        new_value = str(getattr(new_state, "state", "") or "")
+        old_value = str(getattr(old_state, "state", "") or "")
+        if new_value in ("", "unavailable", "unknown"):
+            return False
+        if entity_id.startswith("binary_sensor."):
+            return old_value != "on" and new_value == "on"
+        # Entità event: lo stato è il timestamp dell'ultimo evento;
+        # cambia solo a evento nuovo. Filtro event_type opzionale.
+        if new_value == old_value:
+            return False
+        allowed = self.options.get(OPT_DOORBELL_RING_EVENT_TYPES) or []
+        if allowed:
+            attrs = getattr(new_state, "attributes", None) or {}
+            event_type = str(attrs.get("event_type") or "").lower()
+            return event_type in allowed
+        return True
+
+    # -------------------------------------------------------------- sessione
+    def _purge_session(self) -> None:
+        session = self._session
+        if session and session["state"] == STATE_RINGING \
+                and session["expires_at"] <= self._now():
+            self._finish_session(STATE_EXPIRED, reason="ttl")
+
+    def _finish_session(self, state: str, *, reason: str,
+                        user_id: str | None = None,
+                        device_id: str | None = None) -> None:
+        session = self._session
+        if not session or session["state"] != STATE_RINGING:
+            return
+        session["state"] = state
+        session["ended_at"] = int(self._now())
+        session["end_reason"] = reason
+        if user_id:
+            session["ended_by_user_id"] = user_id
+        if device_id:
+            session["ended_by_device_id"] = device_id
+        self._last_session = {
+            "session_id": session["session_id"], "state": state,
+            "ended_at": session["ended_at"], "end_reason": reason}
+        self._cancel_expiry()
+        self._fire_event(EVENT_DOORBELL_ENDED, {
+            "session_id": session["session_id"], "state": state,
+            "reason": reason, "user_id": user_id})
+
+    def _fire_event(self, event_type: str, data: dict[str, Any]) -> None:
+        bus = getattr(self.hass, "bus", None)
+        if bus is not None and hasattr(bus, "async_fire"):
+            bus.async_fire(event_type, data)
+
+    def _schedule_expiry(self) -> None:
+        self._cancel_expiry()
+        session = self._session
+        if not session or session["state"] != STATE_RINGING:
+            return
+        delay = max(0.0, session["expires_at"] - self._now())
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._expiry_handle = loop.call_later(delay, self._expire_now)
+
+    def _cancel_expiry(self) -> None:
+        if self._expiry_handle is not None:
+            self._expiry_handle.cancel()
+            self._expiry_handle = None
+
+    def _expire_now(self) -> None:
+        self._expiry_handle = None
+        self._purge_session()
+        session = self._session
+        if session and session["state"] == STATE_EXPIRED:
+            self._schedule_push_update(session)
+
+    def _doorbell_name(self) -> str:
+        entity_id = self._opt(OPT_DOORBELL_EVENT_ENTITY) \
+            or self._opt(OPT_DOORBELL_CAMERA_ENTITY)
+        states = getattr(self.hass, "states", None)
+        if entity_id and states is not None:
+            try:
+                state = states.get(entity_id)
+            except Exception:  # noqa: BLE001
+                state = None
+            if state is not None:
+                name = (getattr(state, "attributes", None) or {}).get(
+                    "friendly_name")
+                if isinstance(name, str) and name.strip():
+                    return name.strip()[:80]
+        return "Citofono"
+
+    async def async_handle_ring(
+            self, *, source: str = "entity",
+            event_type: Any = None) -> dict[str, Any] | None:
+        """Nuova suonata (o ripetuta): sessione TTL + push FCM."""
+        if not self.enabled:
+            return None
+        self._purge_session()
+        now = self._now()
+        ttl = self.options.get(
+            OPT_DOORBELL_SESSION_TTL, DEFAULT_SESSION_TTL_SECONDS)
+        session = self._session
+        duplicate = bool(session and session["state"] == STATE_RINGING)
+        if duplicate:
+            # Seconda pressione durante la chiamata: stessa sessione,
+            # TTL esteso, push ripetuta (collapse: sostituisce la
+            # precedente non ancora consegnata).
+            session["ring_count"] += 1
+            session["last_ring_at"] = int(now)
+            session["expires_at"] = int(now) + ttl
+        else:
+            session = {
+                "session_id": uuid.uuid4().hex,
+                "state": STATE_RINGING,
+                "source": source,
+                "event_type": str(event_type) if event_type else None,
+                "created_at": int(now),
+                "last_ring_at": int(now),
+                "expires_at": int(now) + ttl,
+                "ring_count": 1,
+                "answered_by": [],
+                "open_state": "idle",
+                "reject_state": "idle",
+            }
+            self._session = session
+            self._fire_event(EVENT_DOORBELL_RING, {
+                "session_id": session["session_id"], "source": source,
+                "event_type": session["event_type"],
+                "expires_at": session["expires_at"]})
+        self._schedule_expiry()
+        push = await self._async_push_ring(session)
+        return {"session": self._session_payload(session),
+                "duplicate": duplicate, "push": push}
+
+    async def async_test_ring(self) -> dict[str, Any]:
+        """Suonata di prova (servizio admin): stessa strada di quella vera."""
+        if not self.enabled:
+            raise DoorbellError(
+                503, "Citofono non attivo nelle opzioni Habix Confirm.",
+                "doorbell_disabled")
+        result = await self.async_handle_ring(source="test")
+        return result or {"ok": False}
+
+    def _session_payload(
+            self, session: dict[str, Any]) -> dict[str, Any]:
+        caps = self.capabilities()
+        return {
+            "session_id": session["session_id"],
+            "state": session["state"],
+            "source": session.get("source"),
+            "event_type": session.get("event_type"),
+            "created_at": session["created_at"],
+            "last_ring_at": session["last_ring_at"],
+            "expires_at": session["expires_at"],
+            "ended_at": session.get("ended_at"),
+            "end_reason": session.get("end_reason"),
+            "ring_count": session["ring_count"],
+            "name": self._doorbell_name(),
+            "snapshot_available": caps["snapshot_configured"],
+            "camera_available": caps["camera_configured"],
+            "lock_available": caps["lock_configured"],
+            "reject_available": True,
+            "reject_service_configured": caps["reject_configured"],
+            "open_state": session.get("open_state", "idle"),
+            "lock_state": self._lock_state(),
+            "lock_feedback": session.get("lock_feedback"),
+            "opened_by_user_id": session.get("opened_by_user_id"),
+            "rejected_by_user_id": session.get("rejected_by_user_id"),
+            "answered_by_user_ids": [
+                entry["user_id"] for entry in session.get("answered_by", [])],
+        }
+
+    def session_state(self, user_id: str) -> dict[str, Any]:
+        self._require_authorized(user_id)
+        self._purge_session()
+        session = self._session
+        active = bool(session and session["state"] == STATE_RINGING)
+        # Sessione terminata ma non ancora scaduta: l'app la vede per
+        # chiudere la schermata chiamata con l'esito giusto.
+        visible = session if session and (
+            active or session["expires_at"] > self._now()) else None
+        return {
+            "ok": True,
+            "active": active,
+            "server_time": int(self._now()),
+            "capabilities": self.capabilities(),
+            "session": self._session_payload(visible) if visible else None,
+            "last_session": self._last_session,
+        }
+
+    def _require_session(
+            self, session_id: Any) -> dict[str, Any]:
+        self._purge_session()
+        session = self._session
+        if not session or not isinstance(session_id, str) \
+                or session["session_id"] != session_id:
+            raise DoorbellError(
+                404, "Chiamata citofono non trovata o scaduta.",
+                "doorbell_session_not_found")
+        return session
+
+    # ----------------------------------------------------------------- push
+    async def _async_credential(self) -> dict[str, Any] | None:
+        """Service account da file (consigliato) o opzioni; mai loggato."""
+        path = self._opt(OPT_FIREBASE_SA_PATH)
+        if path:
+            resolved = Path(path)
+            if not resolved.is_absolute():
+                config = getattr(self.hass, "config", None)
+                base = None
+                if config is not None and hasattr(config, "path"):
+                    base = config.path()
+                elif config is not None:
+                    base = getattr(config, "config_dir", None)
+                if base:
+                    resolved = Path(base) / resolved
+            try:
+                executor = getattr(
+                    self.hass, "async_add_executor_job", None)
+                if callable(executor):
+                    content = await executor(
+                        resolved.read_text, "utf-8")
+                else:
+                    content = await asyncio.to_thread(
+                        resolved.read_text, encoding="utf-8")
+            except OSError:
+                raise DoorbellError(
+                    503, "File service account Firebase non leggibile "
+                    "dal percorso configurato.",
+                    "firebase_credential_unreadable") from None
+            return parse_service_account(content)
+        raw = self._opt(OPT_FIREBASE_SA_JSON)
+        if raw:
+            return parse_service_account(raw)
+        return None
+
+    async def _async_fcm_client(self) -> FcmClient | None:
+        credential = await self._async_credential()
+        if credential is None:
+            return None
+        project = self._opt(OPT_FIREBASE_PROJECT_ID) \
+            or credential.get("project_id")
+        if not project:
+            raise DoorbellError(
+                503, "Project ID Firebase mancante: impostalo nelle "
+                "opzioni o usa un service account che lo contiene.",
+                "firebase_project_missing")
+        session = self._http_session
+        if session is None:
+            try:
+                from homeassistant.helpers.aiohttp_client import (
+                    async_get_clientsession)
+                session = async_get_clientsession(self.hass)
+            except Exception as err:  # noqa: BLE001
+                raise DoorbellError(
+                    503, "Sessione HTTP Home Assistant non disponibile.",
+                    "firebase_unavailable") from err
+        client = FcmClient(session, credential, project, now=self._now)
+        if self._fcm_client is not None \
+                and self._fcm_fingerprint == client.fingerprint:
+            return self._fcm_client
+        self._fcm_client = client
+        self._fcm_fingerprint = client.fingerprint
+        return client
+
+    def _push_targets(self) -> list[tuple[str, dict[str, Any]]]:
+        self._prune_tokens()
+        return list(self.fcm_tokens.items())
+
+    async def _async_push(
+            self, data: dict[str, str], *, ttl_seconds: int,
+            collapse_key: str, priority: str = "HIGH",
+    ) -> dict[str, Any]:
+        targets = self._push_targets()
+        summary: dict[str, Any] = {
+            "configured": self.capabilities()["firebase_configured"],
+            "targets": len(targets), "sent": 0, "failed": 0,
+            "unregistered_removed": 0}
+        if not targets:
+            return summary
+        try:
+            client = await self._async_fcm_client()
+        except DoorbellError as err:
+            _LOGGER.warning(
+                "Habix Citofono: push non inviata (%s)", err.code)
+            summary["error_code"] = err.code
+            summary["failed"] = len(targets)
+            return summary
+        if client is None:
+            _LOGGER.warning(
+                "Habix Citofono: Firebase non configurato, "
+                "suonata senza push")
+            summary["failed"] = len(targets)
+            return summary
+        results = await asyncio.gather(*(
+            client.async_send(
+                entry["token"], data, ttl_seconds=ttl_seconds,
+                collapse_key=collapse_key, priority=priority)
+            for _, entry in targets), return_exceptions=True)
+        changed = False
+        for (device_id, _), result in zip(targets, results):
+            if isinstance(result, Exception):
+                summary["failed"] += 1
+                _LOGGER.warning(
+                    "Habix Citofono: invio push fallito (%s)",
+                    type(result).__name__)
+                continue
+            if result["ok"]:
+                summary["sent"] += 1
+            else:
+                summary["failed"] += 1
+                _LOGGER.warning(
+                    "Habix Citofono: push rifiutata da FCM "
+                    "(HTTP %s, %s)", result["status"],
+                    result["error_code"] or "senza codice")
+                if result["unregistered"]:
+                    self.fcm_tokens.pop(device_id, None)
+                    summary["unregistered_removed"] += 1
+                    changed = True
+        if changed:
+            await self._async_save_tokens()
+        return summary
+
+    async def _async_push_ring(
+            self, session: dict[str, Any]) -> dict[str, Any]:
+        caps = self.capabilities()
+        ttl = max(0, int(session["expires_at"] - self._now()))
+        return await self._async_push(
+            {
+                "type": "habix_doorbell_ring",
+                "session_id": session["session_id"],
+                "state": STATE_RINGING,
+                "title": self._doorbell_name(),
+                "body": "Qualcuno sta suonando",
+                "expires_at": str(session["expires_at"]),
+                "ring_count": str(session["ring_count"]),
+                "snapshot_available":
+                    str(caps["snapshot_configured"]).lower(),
+                "camera_available":
+                    str(caps["camera_configured"]).lower(),
+                "lock_available": str(caps["lock_configured"]).lower(),
+            },
+            ttl_seconds=ttl,
+            collapse_key=f"habix-doorbell-{session['session_id']}")
+
+    def _schedule_push_update(self, session: dict[str, Any]) -> None:
+        coro = self._async_push_update(session)
+        hass = self.hass
+        if hass is not None and hasattr(hass, "async_create_task"):
+            hass.async_create_task(coro)
+        else:
+            try:
+                asyncio.get_running_loop().create_task(coro)
+            except RuntimeError:
+                coro.close()
+
+    async def _async_push_update(
+            self, session: dict[str, Any]) -> dict[str, Any]:
+        """Esito agli altri telefoni: chiudono la schermata chiamata."""
+        return await self._async_push(
+            {
+                "type": "habix_doorbell_update",
+                "session_id": session["session_id"],
+                "state": session["state"],
+                "open_state": session.get("open_state", "idle"),
+                "ended_at": str(session.get("ended_at") or int(self._now())),
+            },
+            ttl_seconds=60,
+            collapse_key=f"habix-doorbell-{session['session_id']}")
+
+    # -------------------------------------------------------- apri / rifiuta
+    def _lock_state(self) -> str | None:
+        entity_id = self._opt(OPT_DOORBELL_LOCK_ENTITY)
+        states = getattr(self.hass, "states", None)
+        if not entity_id or states is None:
+            return None
+        try:
+            state = states.get(entity_id)
+        except Exception:  # noqa: BLE001
+            return None
+        return str(state.state) if state is not None else None
+
+    async def async_open(
+            self, session_id: Any, device_id: str, user_id: str,
+            idempotency_key: Any = None) -> dict[str, Any]:
+        """Apre la serratura una sola volta per sessione.
+
+        Ripetizioni (doppio tocco, retry rete, altro telefono) non
+        richiamano ``lock.unlock``: ritornano lo stesso esito con
+        ``already_opened``. Feedback onesto: ``lock_feedback`` dice
+        se lo sblocco è stato osservato nello stato entità o se è
+        solo riuscito il servizio (serrature momentanee possono
+        tornare ``locked`` prima dell'osservazione).
+        """
+        self._require_authorized(user_id)
+        async with self._action_lock:
+            session = self._require_session(session_id)
+            if session.get("open_state") == "opened":
+                return {"ok": True, "already_opened": True,
+                        "session": self._session_payload(session)}
+            if session["state"] != STATE_RINGING:
+                raise DoorbellError(
+                    409, "Chiamata già terminata: apertura non "
+                    "possibile.", "doorbell_session_ended",
+                    {"session": self._session_payload(session)})
+            entity_id = self._opt(OPT_DOORBELL_LOCK_ENTITY)
+            if not entity_id:
+                raise DoorbellError(
+                    503, "Serratura citofono non configurata nelle "
+                    "opzioni Habix Confirm.", "doorbell_lock_missing")
+            session["open_state"] = "opening"
+            session["lock_state_before"] = self._lock_state()
+            if isinstance(idempotency_key, str) and idempotency_key:
+                session["open_idempotency_key"] = idempotency_key[:128]
+            observed: list[str] = []
+            try:
+                await self.hass.services.async_call(
+                    "lock", "unlock", {"entity_id": entity_id},
+                    blocking=True)
+            except Exception as err:  # noqa: BLE001
+                session["open_state"] = "failed"
+                _LOGGER.warning(
+                    "Habix Citofono: lock.unlock fallito (%s)",
+                    type(err).__name__)
+                raise DoorbellError(
+                    503, "Apertura non riuscita: la serratura non ha "
+                    "risposto. Puoi riprovare.",
+                    "doorbell_open_failed",
+                    {"session": self._session_payload(session)}) from err
+            deadline = self._now() + self._lock_wait_seconds
+            while True:
+                state = self._lock_state()
+                if state and state not in observed:
+                    observed.append(state)
+                if state in ("unlocked", "unlocking", "open", "opening"):
+                    break
+                if self._now() >= deadline:
+                    break
+                await asyncio.sleep(0.2)
+            unlocked_seen = any(
+                state in ("unlocked", "unlocking", "open", "opening")
+                for state in observed)
+            session["open_state"] = "opened"
+            session["opened_by_user_id"] = user_id
+            session["opened_by_device_id"] = device_id
+            session["lock_states_observed"] = observed
+            session["lock_feedback"] = (
+                "unlocked_observed" if unlocked_seen
+                else "service_ok_state_unchanged")
+            # Aprire non chiude la chiamata: live/audio restano
+            # negoziabili e si può ancora rifiutare/terminare.
+            session["opened_at"] = int(self._now())
+            payload = self._session_payload(session)
+            payload["lock_state_before"] = session.get("lock_state_before")
+            payload["lock_states_observed"] = observed
+        self._schedule_push_update(session)
+        return {"ok": True, "already_opened": False, "session": payload}
+
+    async def async_reject(
+            self, session_id: Any, device_id: str,
+            user_id: str) -> dict[str, Any]:
+        """Rifiuta la chiamata; servizio di rifiuto opzionale.
+
+        Senza servizio configurato il rifiuto è locale (chiude la
+        sessione e avvisa gli altri telefoni). Con servizio (es. uno
+        script che parla col citofono) viene chiamato senza dati:
+        schemi servizio arbitrari non devono rompersi per campi
+        sconosciuti. Se il servizio fallisce la sessione si chiude
+        comunque e ``reject_state`` dichiara il fallimento.
+        """
+        self._require_authorized(user_id)
+        async with self._action_lock:
+            session = self._require_session(session_id)
+            if session["state"] == STATE_REJECTED:
+                return {"ok": True, "already_rejected": True,
+                        "session": self._session_payload(session)}
+            if session["state"] != STATE_RINGING:
+                raise DoorbellError(
+                    409, "Chiamata già terminata.",
+                    "doorbell_session_ended",
+                    {"session": self._session_payload(session)})
+            session["rejected_by_user_id"] = user_id
+            session["rejected_by_device_id"] = device_id
+            service = self._opt(OPT_DOORBELL_REJECT_SERVICE)
+            if service:
+                domain, _, name = service.partition(".")
+                try:
+                    await self.hass.services.async_call(
+                        domain, name, {}, blocking=True)
+                    session["reject_state"] = "service_ok"
+                except Exception as err:  # noqa: BLE001
+                    session["reject_state"] = "service_failed"
+                    _LOGGER.warning(
+                        "Habix Citofono: servizio rifiuto fallito (%s)",
+                        type(err).__name__)
+            else:
+                session["reject_state"] = "local_only"
+            self._finish_session(
+                STATE_REJECTED, reason="rejected",
+                user_id=user_id, device_id=device_id)
+            payload = self._session_payload(session)
+            payload["reject_state"] = session["reject_state"]
+        self._schedule_push_update(session)
+        return {"ok": True, "already_rejected": False, "session": payload}
+
+    # -------------------------------------------------------------- snapshot
+    def _entity_object(self, entity_id: str) -> Any | None:
+        data = getattr(self.hass, "data", None)
+        if not isinstance(data, dict):
+            return None
+        component = data.get(entity_id.split(".", 1)[0])
+        get_entity = getattr(component, "get_entity", None)
+        if not callable(get_entity):
+            return None
+        try:
+            return get_entity(entity_id)
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _async_fetch_snapshot(
+            self, entity_id: str) -> tuple[bytes, str]:
+        domain = entity_id.split(".", 1)[0]
+        if domain == "camera":
+            try:
+                from homeassistant.components.camera import async_get_image
+            except ImportError:
+                async_get_image = None  # type: ignore[assignment]
+            if async_get_image is not None:
+                image = await async_get_image(
+                    self.hass, entity_id, timeout=10)
+                content = getattr(image, "content", None)
+                if content:
+                    return content, getattr(
+                        image, "content_type", None) or "image/jpeg"
+                raise DoorbellError(
+                    503, "Snapshot citofono non disponibile.",
+                    "doorbell_snapshot_unavailable")
+            entity = self._entity_object(entity_id)
+            method = getattr(entity, "async_camera_image", None)
+            if callable(method):
+                content = method()
+                if inspect.isawaitable(content):
+                    content = await content
+                if content:
+                    return content, getattr(
+                        entity, "content_type", None) or "image/jpeg"
+        elif domain == "image":
+            entity = self._entity_object(entity_id)
+            method = getattr(entity, "async_image", None)
+            if callable(method):
+                content = method()
+                if inspect.isawaitable(content):
+                    content = await content
+                if content:
+                    return content, getattr(
+                        entity, "content_type", None) or "image/jpeg"
+        raise DoorbellError(
+            503, "Snapshot citofono non disponibile.",
+            "doorbell_snapshot_unavailable")
+
+    async def async_snapshot(
+            self, user_id: str, session_id: Any = None,
+            fresh: bool = False) -> tuple[bytes, str]:
+        """Snapshot proxy autenticato; cache breve anti-raffica.
+
+        Più telefoni che aprono la chiamata insieme condividono lo
+        stesso scatto per pochi secondi (i citofoni cloud sono
+        lenti a generarlo); ``fresh`` forza un nuovo scatto.
+        """
+        self._require_authorized(user_id)
+        if session_id:
+            self._require_session(session_id)
+        entity_id = self._opt(OPT_DOORBELL_SNAPSHOT_ENTITY) \
+            or self._opt(OPT_DOORBELL_CAMERA_ENTITY)
+        if not entity_id:
+            raise DoorbellError(
+                503, "Snapshot citofono non configurato nelle opzioni "
+                "Habix Confirm.", "doorbell_snapshot_missing")
+        async with self._snapshot_lock:
+            cache = self._snapshot_cache
+            if not fresh and cache \
+                    and cache["entity_id"] == entity_id \
+                    and cache["at"] > self._now() \
+                    - self._snapshot_cache_seconds:
+                return cache["content"], cache["content_type"]
+            try:
+                content, content_type = await self._async_fetch_snapshot(
+                    entity_id)
+            except DoorbellError:
+                raise
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning(
+                    "Habix Citofono: snapshot fallito (%s)",
+                    type(err).__name__)
+                raise DoorbellError(
+                    503, "Snapshot citofono non disponibile.",
+                    "doorbell_snapshot_unavailable") from err
+            if not content_type.startswith("image/"):
+                content_type = "application/octet-stream"
+            self._snapshot_cache = {
+                "entity_id": entity_id, "content": content,
+                "content_type": content_type, "at": self._now()}
+            return content, content_type
+
+    # ---------------------------------------------------------------- WebRTC
+    # Signaling verso la camera HA con la stessa API interna del
+    # frontend (websocket camera/webrtc/get_client_config,
+    # camera/webrtc/offer, camera/webrtc/candidate): qui inoltrata
+    # via HTTP polling per l'app, che non ha una websocket HA.
+    # Limiti dichiarati: funziona solo se la camera supporta WebRTC
+    # nativo o un provider (es. go2rtc da stream RTSP); niente
+    # transcodifica né fallback HLS nel backend, audio bidirezionale
+    # solo se offer/provider lo negoziano. In caso contrario errore
+    # onesto webrtc_not_supported e l'app ripiega su snapshot.
+    def _camera_entity(self) -> tuple[str, Any]:
+        entity_id = self._opt(OPT_DOORBELL_CAMERA_ENTITY)
+        if not entity_id:
+            raise DoorbellError(
+                503, "Camera citofono non configurata nelle opzioni "
+                "Habix Confirm.", "doorbell_camera_missing")
+        entity = self._entity_object(entity_id)
+        if entity is None:
+            raise DoorbellError(
+                503, "Camera citofono non trovata in Home Assistant.",
+                "doorbell_camera_unavailable")
+        return entity_id, entity
+
+    @staticmethod
+    def _webrtc_supported(entity: Any) -> bool | None:
+        if getattr(entity, "webrtc_provider", None) is not None:
+            return True
+        try:
+            from homeassistant.components.camera import Camera
+        except ImportError:
+            return None
+        method = getattr(type(entity), "async_handle_async_webrtc_offer",
+                         None)
+        base = getattr(Camera, "async_handle_async_webrtc_offer", None)
+        return method is not None and method is not base
+
+    async def async_webrtc_config(self, user_id: str) -> dict[str, Any]:
+        """Config client WebRTC nel formato del frontend HA.
+
+        ``{configuration: {iceServers, iceTransportPolicy},
+        dataChannel}`` da ``async_get_webrtc_client_configuration``
+        della camera (include gli ICE server registrati in HA).
+        """
+        self._require_authorized(user_id)
+        entity_id, entity = self._camera_entity()
+        config: dict[str, Any] = {"configuration": {"iceServers": []},
+                                  "dataChannel": None}
+        method = getattr(
+            entity, "async_get_webrtc_client_configuration", None)
+        if callable(method):
+            try:
+                raw = method()
+                if inspect.isawaitable(raw):
+                    raw = await raw
+                config = _serialize_webrtc_config(raw)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning(
+                    "Habix Citofono: config WebRTC fallita (%s)",
+                    type(err).__name__)
+                raise DoorbellError(
+                    503, "Configurazione video citofono non disponibile.",
+                    "webrtc_config_unavailable") from err
+        return {"ok": True, "entity_id": entity_id,
+                "webrtc_supported": self._webrtc_supported(entity),
+                **config}
+
+    async def async_webrtc_offer(
+            self, session_id: Any, device_id: str, user_id: str,
+            offer_sdp: Any, wait_seconds: float = 12.0,
+    ) -> dict[str, Any]:
+        """Inoltra l'offer SDP alla camera; attende l'answer.
+
+        Ritorna subito answer+candidati già arrivati; i successivi
+        si leggono in polling da ``async_webrtc_messages``. Se
+        l'answer non arriva entro l'attesa, stato ``pending`` e
+        l'app continua il polling (mai un falso errore).
+        """
+        self._require_authorized(user_id)
+        session = self._require_session(session_id)
+        if session["state"] != STATE_RINGING:
+            raise DoorbellError(
+                409, "Chiamata già terminata.", "doorbell_session_ended")
+        if not isinstance(offer_sdp, str) or "v=0" not in offer_sdp \
+                or len(offer_sdp) > 65536:
+            raise DoorbellError(
+                400, "Offer WebRTC non valido.", "webrtc_offer_invalid")
+        entity_id, entity = self._camera_entity()
+        if self._webrtc_supported(entity) is False:
+            raise DoorbellError(
+                501, "La camera citofono non supporta WebRTC in Home "
+                "Assistant (nessun provider): usa lo snapshot.",
+                "webrtc_not_supported")
+        # Provider registrato (es. go2rtc) prima dell'entità, come
+        # il websocket camera/webrtc/offer di HA; la firma provider
+        # riceve anche la camera. Fallback: metodo nativo entità
+        # (che in HA delega comunque al provider se presente).
+        provider = getattr(entity, "webrtc_provider", None)
+        provider_handler = getattr(
+            provider, "async_handle_async_webrtc_offer", None)
+        handler = getattr(entity, "async_handle_async_webrtc_offer", None)
+        if not callable(provider_handler) and not callable(handler):
+            raise DoorbellError(
+                501, "La camera citofono non supporta WebRTC in Home "
+                "Assistant: usa lo snapshot.", "webrtc_not_supported")
+        webrtc_id = uuid.uuid4().hex
+        entry: dict[str, Any] = {
+            "webrtc_session_id": webrtc_id,
+            "call_session_id": session["session_id"],
+            "device_id": device_id, "user_id": user_id,
+            "entity_id": entity_id, "messages": [], "seq": 0,
+            "closed": False, "created_at": int(self._now()),
+            "answer_event": asyncio.Event(),
+        }
+        self._webrtc[webrtc_id] = entry
+
+        def send_message(message: Any) -> None:
+            self._webrtc_incoming(entry, message)
+
+        try:
+            if callable(provider_handler):
+                result = provider_handler(
+                    entity, offer_sdp, webrtc_id, send_message)
+            else:
+                result = handler(offer_sdp, webrtc_id, send_message)
+            if inspect.isawaitable(result):
+                await asyncio.wait_for(result, timeout=wait_seconds + 5)
+        except DoorbellError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            self._close_webrtc(webrtc_id)
+            _LOGGER.warning(
+                "Habix Citofono: offer WebRTC fallita (%s)",
+                type(err).__name__)
+            raise DoorbellError(
+                503, "Video citofono non disponibile: la camera non "
+                "ha accettato la connessione WebRTC.",
+                "webrtc_offer_failed") from err
+        # Risposta alla chiamata: gli altri telefoni lo vedono in
+        # sessione, la suonata resta attiva finché non si apre/rifiuta.
+        if not any(e["device_id"] == device_id
+                   for e in session.get("answered_by", [])):
+            session.setdefault("answered_by", []).append(
+                {"device_id": device_id, "user_id": user_id,
+                 "at": int(self._now())})
+        if not entry["answer_event"].is_set():
+            try:
+                await asyncio.wait_for(
+                    entry["answer_event"].wait(), timeout=wait_seconds)
+            except asyncio.TimeoutError:
+                pass
+        messages = list(entry["messages"])
+        error = next((m for m in messages if m["type"] == "error"), None)
+        answer = next(
+            (m for m in messages if m["type"] == "answer"), None)
+        if error and not answer:
+            self._close_webrtc(webrtc_id)
+            raise DoorbellError(
+                503, "Video citofono non disponibile: "
+                + str(error.get("message") or "errore WebRTC"),
+                "webrtc_error")
+        return {
+            "ok": True,
+            "webrtc_session_id": webrtc_id,
+            "state": "answered" if answer else "pending",
+            "answer": answer["answer"] if answer else None,
+            "messages": messages,
+            "next_since": entry["seq"],
+        }
+
+    def _webrtc_incoming(
+            self, entry: dict[str, Any], message: Any) -> None:
+        """Messaggio camera -> buffer polling (answer/candidate/error)."""
+        if entry["closed"]:
+            return
+        kind = type(message).__name__
+        payload: dict[str, Any] | None = None
+        if kind == "WebRTCAnswer" or hasattr(message, "answer"):
+            payload = {"type": "answer",
+                       "answer": str(getattr(message, "answer", ""))}
+        elif kind == "WebRTCCandidate" or hasattr(message, "candidate"):
+            payload = {"type": "candidate",
+                       "candidate": _serialize_candidate(
+                           getattr(message, "candidate", None))}
+        elif kind == "WebRTCError" or hasattr(message, "code"):
+            payload = {"type": "error",
+                       "code": str(getattr(message, "code", "webrtc")),
+                       "message": str(getattr(message, "message", ""))}
+        if payload is None:
+            return
+        entry["seq"] += 1
+        payload["seq"] = entry["seq"]
+        entry["messages"].append(payload)
+        # Buffer limitato: candidati ICE sono pochi; oltre, l'app è
+        # troppo indietro e deve rifare l'offer.
+        entry["messages"] = entry["messages"][-200:]
+        if payload["type"] in ("answer", "error"):
+            entry["answer_event"].set()
+
+    def _require_webrtc(
+            self, webrtc_session_id: Any, device_id: str,
+            user_id: str) -> dict[str, Any]:
+        self._require_authorized(user_id)
+        entry = self._webrtc.get(str(webrtc_session_id or ""))
+        if not entry or entry["device_id"] != device_id \
+                or entry["user_id"] != user_id:
+            raise DoorbellError(
+                404, "Sessione video non trovata.",
+                "webrtc_session_not_found")
+        return entry
+
+    def webrtc_messages(
+            self, webrtc_session_id: Any, device_id: str, user_id: str,
+            since: Any = 0) -> dict[str, Any]:
+        entry = self._require_webrtc(webrtc_session_id, device_id, user_id)
+        try:
+            since_seq = max(0, int(since or 0))
+        except (TypeError, ValueError):
+            since_seq = 0
+        return {
+            "ok": True,
+            "webrtc_session_id": entry["webrtc_session_id"],
+            "closed": entry["closed"],
+            "messages": [m for m in entry["messages"]
+                         if m["seq"] > since_seq],
+            "next_since": entry["seq"],
+        }
+
+    async def async_webrtc_candidate(
+            self, webrtc_session_id: Any, device_id: str, user_id: str,
+            candidate: Any) -> dict[str, Any]:
+        """Candidato ICE locale dell'app -> camera HA."""
+        entry = self._require_webrtc(webrtc_session_id, device_id, user_id)
+        if entry["closed"]:
+            raise DoorbellError(
+                409, "Sessione video chiusa.", "webrtc_session_closed")
+        parsed = _parse_candidate(candidate)
+        _, entity = self._camera_entity()
+        provider = getattr(entity, "webrtc_provider", None)
+        provider_method = getattr(
+            provider, "async_on_webrtc_candidate", None)
+        method = getattr(entity, "async_on_webrtc_candidate", None)
+        if not callable(provider_method) and not callable(method):
+            raise DoorbellError(
+                501, "La camera non accetta candidati ICE.",
+                "webrtc_not_supported")
+        try:
+            if callable(provider_method):
+                result = provider_method(
+                    entity, entry["webrtc_session_id"],
+                    _make_ice_candidate(parsed))
+            else:
+                result = method(entry["webrtc_session_id"],
+                                _make_ice_candidate(parsed))
+            if inspect.isawaitable(result):
+                await result
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning(
+                "Habix Citofono: candidato ICE rifiutato (%s)",
+                type(err).__name__)
+            raise DoorbellError(
+                503, "Candidato video rifiutato dalla camera.",
+                "webrtc_candidate_failed") from err
+        return {"ok": True}
+
+    def webrtc_close(
+            self, webrtc_session_id: Any, device_id: str,
+            user_id: str) -> dict[str, Any]:
+        entry = self._require_webrtc(webrtc_session_id, device_id, user_id)
+        self._close_webrtc(entry["webrtc_session_id"])
+        return {"ok": True, "closed": True}
+
+    def _close_webrtc(self, webrtc_session_id: str) -> None:
+        entry = self._webrtc.pop(webrtc_session_id, None)
+        if not entry or entry["closed"]:
+            return
+        entry["closed"] = True
+        entity = self._entity_object(entry["entity_id"])
+        provider = getattr(entity, "webrtc_provider", None)
+        closers = [getattr(provider, "close_webrtc_session", None),
+                   getattr(entity, "close_webrtc_session", None)]
+        for close in closers:
+            if callable(close):
+                try:
+                    close(webrtc_session_id)
+                except Exception:  # noqa: BLE001 - pulizia best effort
+                    _LOGGER.debug("Chiusura sessione WebRTC fallita",
+                                  exc_info=True)
+                break
+
+
+# --------------------------------------------------------- serializzazione
+_CAMEL_KEYS = {
+    "ice_servers": "iceServers",
+    "ice_transport_policy": "iceTransportPolicy",
+    "data_channel": "dataChannel",
+    "sdp_mid": "sdpMid",
+    "sdp_mline_index": "sdpMLineIndex",
+    "username": "username",
+    "credential": "credential",
+    "urls": "urls",
+}
+
+
+def _camelize(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {_CAMEL_KEYS.get(str(k), str(k)): _camelize(v)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_camelize(v) for v in value]
+    return value
+
+
+def _to_plain(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    as_dict = getattr(value, "as_dict", None)
+    if callable(as_dict):
+        return _to_plain(as_dict())
+    if isinstance(value, dict):
+        return {str(k): _to_plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_plain(v) for v in value]
+    fields = getattr(value, "__dataclass_fields__", None)
+    if fields:
+        return {name: _to_plain(getattr(value, name)) for name in fields}
+    attrs = getattr(value, "__dict__", None)
+    if isinstance(attrs, dict) and attrs:
+        return {str(k): _to_plain(v) for k, v in attrs.items()
+                if not str(k).startswith("_")}
+    return str(value)
+
+
+def _serialize_webrtc_config(raw: Any) -> dict[str, Any]:
+    plain = _camelize(_to_plain(raw))
+    if not isinstance(plain, dict):
+        plain = {}
+    configuration = plain.get("configuration")
+    if not isinstance(configuration, dict):
+        configuration = {"iceServers": []}
+    configuration.setdefault("iceServers", [])
+    return {"configuration": configuration,
+            "dataChannel": plain.get("dataChannel")}
+
+
+def _serialize_candidate(candidate: Any) -> dict[str, Any]:
+    plain = _camelize(_to_plain(candidate))
+    if not isinstance(plain, dict):
+        return {"candidate": str(candidate or ""),
+                "sdpMid": None, "sdpMLineIndex": None}
+    return {
+        "candidate": str(plain.get("candidate") or ""),
+        "sdpMid": plain.get("sdpMid"),
+        "sdpMLineIndex": plain.get("sdpMLineIndex"),
+    }
+
+
+def _parse_candidate(candidate: Any) -> dict[str, Any]:
+    if isinstance(candidate, dict) and isinstance(
+            candidate.get("candidate"), dict):
+        candidate = candidate["candidate"]
+    if not isinstance(candidate, dict) \
+            or not isinstance(candidate.get("candidate"), str) \
+            or len(candidate["candidate"]) > 4096:
+        raise DoorbellError(
+            400, "Candidato ICE non valido.", "webrtc_candidate_invalid")
+    sdp_mid = candidate.get("sdpMid", candidate.get("sdp_mid"))
+    sdp_index = candidate.get(
+        "sdpMLineIndex", candidate.get("sdp_mline_index"))
+    if sdp_mid is not None and not isinstance(sdp_mid, str):
+        raise DoorbellError(
+            400, "Candidato ICE non valido.", "webrtc_candidate_invalid")
+    if sdp_index is not None and not isinstance(sdp_index, int):
+        raise DoorbellError(
+            400, "Candidato ICE non valido.", "webrtc_candidate_invalid")
+    return {"candidate": candidate["candidate"], "sdp_mid": sdp_mid,
+            "sdp_mline_index": sdp_index}
+
+
+class _IceCandidate:
+    """Fallback se webrtc_models non è importabile (fuori HA)."""
+
+    def __init__(self, candidate: str, sdp_mid: Any,
+                 sdp_mline_index: Any) -> None:
+        self.candidate = candidate
+        self.sdp_mid = sdp_mid
+        self.sdp_mline_index = sdp_mline_index
+
+
+def _make_ice_candidate(parsed: dict[str, Any]) -> Any:
+    try:
+        from webrtc_models import RTCIceCandidateInit
+        return RTCIceCandidateInit(
+            candidate=parsed["candidate"], sdp_mid=parsed["sdp_mid"],
+            sdp_mline_index=parsed["sdp_mline_index"])
+    except Exception:  # noqa: BLE001 - fuori HA / API cambiata
+        return _IceCandidate(parsed["candidate"], parsed["sdp_mid"],
+                             parsed["sdp_mline_index"])

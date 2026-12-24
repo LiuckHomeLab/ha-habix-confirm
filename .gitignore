@@ -1,0 +1,6 @@
+# Credenziali/config Firebase: mai nel repo.
+google-services.json
+app/google-services.json
+.firebase-cache/
+# Chiave di firma locale.
+habix-confirm-prototype.keystore

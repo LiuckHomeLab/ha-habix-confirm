@@ -206,6 +206,10 @@ public class MainActivity extends Activity {
             // chiudeva l'app. Si chiede solo dal pulsante esplicito
             // nella scheda Aggiornamenti.
             runOptional(this::refreshNotificationButton);
+            // Citofono: registra il token FCM in Home Assistant se
+            // questa build include Firebase (altrimenti no-op).
+            runOptional(() -> DoorbellPush
+                    .registerTokenIfPaired(this));
         }
     }
 
@@ -1395,6 +1399,8 @@ public class MainActivity extends Activity {
                     refreshStatus();
                     setPairingExpanded(false);
                 });
+                runOptional(() -> DoorbellPush
+                        .registerTokenIfPaired(this));
                 toast("Telefono abbinato. Conferma con "
                         + methodLabel(method).toLowerCase() + ".");
                 refreshWidgetSection();

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="it.habix.confirm"
-    android:versionCode="20"
-    android:versionName="0.4.2">
+    android:versionCode="21"
+    android:versionName="0.5.0">
 
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34" />
 
@@ -17,8 +17,18 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Riprogrammare controllo aggiornamenti e widget al riavvio. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Habix Citofono: microfono solo dopo Rispondi (permesso
+         runtime), vibrazione di squillo, schermata intera per la
+         chiamata in arrivo (Android 14+: concessione utente nelle
+         impostazioni, senza degrada a notifica heads-up) e audio
+         in vivavoce durante la conversazione. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <uses-feature android:name="android.hardware.fingerprint" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- Dettatura vocale nella mini finestra spesa: serve dichiarare
          l'intent per vederlo con la visibilita' pacchetti Android 11+. -->
@@ -91,6 +101,39 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Habix Citofono: schermata chiamata full-screen sopra
+             blocco schermo, da notifica full-screen intent o deep
+             link habixconfirm://doorbell/{session_id}. Fuori dalle
+             recenti; rotazione senza ricreare la WebView WebRTC. -->
+        <activity
+            android:name=".DoorbellActivity"
+            android:label="Citofono"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.HabixConfirm">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="habixconfirm" android:host="doorbell" />
+            </intent-filter>
+        </activity>
+
+        <!-- Azioni rapide notifica citofono (Apri cancelletto /
+             Rifiuta): solo dai PendingIntent della nostra notifica. -->
+        <receiver
+            android:name=".DoorbellActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="it.habix.confirm.DOORBELL_OPEN_GATE" />
+                <action android:name="it.habix.confirm.DOORBELL_REJECT" />
+            </intent-filter>
+        </receiver>
 
         <!-- Mini finestra spesa trasparente sopra la home (widget). -->
         <activity

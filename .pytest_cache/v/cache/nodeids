@@ -1,0 +1,3 @@
+[
+  "tests/test_panel_registration.py::test_panel_versions_aligned_and_aliases"
+]

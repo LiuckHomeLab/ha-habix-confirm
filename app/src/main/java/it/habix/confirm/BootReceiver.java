@@ -21,6 +21,12 @@ public class BootReceiver extends BroadcastReceiver {
             } catch (Exception ignored) {
             }
             try {
+                // Citofono: token FCM registrato anche dopo boot
+                // (no-op nelle build senza Firebase).
+                DoorbellPush.registerTokenIfPaired(context);
+            } catch (Exception ignored) {
+            }
+            try {
                 Widgets.updateAllViews(
                         context.getApplicationContext());
             } catch (Exception ignored) {

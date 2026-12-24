@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Frammento manifest incluso SOLO nelle build con Firebase
+  (google-services.json presente): tools/firebase_build.py lo
+  unisce al manifest principale insieme ai manifest delle AAR.
+  Nelle build senza Firebase questo file viene ignorato.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <service
+            android:name="it.habix.confirm.DoorbellFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_bell" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="habix_doorbell" />
+        <!-- Niente raccolta automatica oltre il necessario: la
+             registrazione FCM resta attiva, analytics no. -->
+        <meta-data
+            android:name="firebase_analytics_collection_enabled"
+            android:value="false" />
+    </application>
+</manifest>

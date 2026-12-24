@@ -18,6 +18,9 @@ from .const import (
     DOMAIN, EVENT_CONFIRMED, EVENT_DENIED, FRONTEND_URL, PANEL_ELEMENT,
     PANEL_ICON, PANEL_TITLE, PANEL_URL, PANEL_URL_PATH, VERSION,
 )
+from homeassistant.helpers.storage import Store
+
+from .doorbell import DoorbellError, DoorbellManager
 from .manager import HabixConfirmManager
 from .phone_home import (
     REMINDER_CREATE_METHODS, REMINDER_DONE_METHODS, REMINDER_DOMAIN,
@@ -86,10 +89,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # riavvio né ricaricamento dell'entry.
     manager.home_options = clean_options(dict(entry.options))
     hass.data[DOMAIN] = manager
+    # Citofono: modulo separato, token FCM in store dedicato.
+    # manager.doorbell è il riferimento stabile per viste/servizi;
+    # le altre integrazioni Habix continuano a vedere il manager.
+    doorbell = DoorbellManager(
+        hass, manager, dict(entry.options),
+        store=Store(hass, 1, f"{DOMAIN}_doorbell"))
+    await doorbell.async_load()
+    manager.doorbell = doorbell
+    hass.data[f"{DOMAIN}_doorbell"] = doorbell
 
     async def _options_updated(
             hass_: HomeAssistant, entry_: ConfigEntry) -> None:
         manager.home_options = clean_options(dict(entry_.options))
+        await doorbell.async_update_options(dict(entry_.options))
 
     entry.async_on_unload(entry.add_update_listener(_options_updated))
 
@@ -104,6 +117,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.http.register_view(PhoneReminderDoneView())
     hass.http.register_view(PhoneReminderSnoozeView())
     hass.http.register_view(PhoneReminderCreateView())
+    hass.http.register_view(PhoneDoorbellFcmRegisterView())
+    hass.http.register_view(PhoneDoorbellFcmUnregisterView())
+    hass.http.register_view(PhoneDoorbellSessionView())
+    hass.http.register_view(PhoneDoorbellSnapshotView())
+    hass.http.register_view(PhoneDoorbellOpenView())
+    hass.http.register_view(PhoneDoorbellRejectView())
+    hass.http.register_view(PhoneDoorbellWebRtcConfigView())
+    hass.http.register_view(PhoneDoorbellWebRtcOfferView())
+    hass.http.register_view(PhoneDoorbellWebRtcMessagesView())
+    hass.http.register_view(PhoneDoorbellWebRtcCandidateView())
+    hass.http.register_view(PhoneDoorbellWebRtcCloseView())
 
     async def create_pairing_code(call: ServiceCall) -> ServiceResponse:
         if not await _is_admin(hass, call):
@@ -154,12 +178,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         DOMAIN, "revoke_device", revoke_device,
         schema=vol.Schema({vol.Required("device_id"): cv.string}),
     )
+
+    async def doorbell_test_ring(call: ServiceCall) -> ServiceResponse:
+        if not await _is_admin(hass, call):
+            raise vol.Invalid(
+                "Solo un amministratore può provare la suonata")
+        try:
+            return await doorbell.async_test_ring()
+        except DoorbellError as err:
+            raise vol.Invalid(err.message) from err
+
+    hass.services.async_register(
+        DOMAIN, "doorbell_test_ring", doorbell_test_ring,
+        schema=vol.Schema({}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    doorbell = hass.data.pop(f"{DOMAIN}_doorbell", None)
+    if doorbell is not None:
+        await doorbell.async_unload()
     hass.data.pop(DOMAIN, None)
-    for service in ("create_pairing_code", "request", "revoke_device"):
+    for service in ("create_pairing_code", "request", "revoke_device",
+                    "doorbell_test_ring"):
         hass.services.async_remove(DOMAIN, service)
     return True
 
@@ -477,3 +520,250 @@ class PhoneReminderCreateView(_PhoneView):
             "reminders": await module_summary(
                 hass, REMINDER_DOMAIN, user_id, "Promemoria"),
         })
+
+
+# ------------------------------------------------------ citofono (telefono)
+# Stesso token del telefono abbinato degli endpoint Casa; utente e
+# dispositivo vengono dal pairing, mai dal corpo. Autorizzazione
+# citofono (utenti scelti nelle opzioni) verificata nel modulo
+# doorbell. Contratto app: vedi report/docs del modulo doorbell.py.
+
+
+class _PhoneDoorbellView(_PhoneView):
+    def _doorbell(self, request: web.Request) -> DoorbellManager | None:
+        hass = request.app["hass"]
+        return hass.data.get(f"{DOMAIN}_doorbell")
+
+    def _auth(self, request: web.Request):
+        """(device_id, user_id, errore): errore pronto da ritornare."""
+        found = self._device(request)
+        if not found:
+            return None, None, self.json(
+                {"error": "Dispositivo non autorizzato",
+                 "code": "unauthorized"}, 401)
+        device_id, device = found
+        user_id = device.get("user_id")
+        if not isinstance(user_id, str) or not user_id:
+            return None, None, self.json(
+                {"error": "Telefono senza utente associato",
+                 "code": "no_user"}, 403)
+        if self._doorbell(request) is None:
+            return None, None, self.json(
+                {"error": "Citofono non disponibile",
+                 "code": "doorbell_unavailable"}, 503)
+        return device_id, user_id, None
+
+    def _error(self, err: DoorbellError) -> web.Response:
+        return self.json(
+            {"error": err.message, "code": err.code, **err.extra},
+            err.status)
+
+
+class PhoneDoorbellFcmRegisterView(_PhoneDoorbellView):
+    """POST registra/aggiorna il token FCM di questo telefono."""
+
+    url = "/api/habix_confirm/phone/doorbell/fcm/register"
+    name = "api:habix_confirm:phone_doorbell_fcm_register"
+
+    async def post(self, request: web.Request) -> web.Response:
+        device_id, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        body = await self._body(request)
+        try:
+            result = await self._doorbell(request).async_register_fcm(
+                device_id, user_id,
+                body.get("fcm_token") or body.get("token"),
+                body.get("platform", "android"),
+                body.get("app_version"))
+        except DoorbellError as err:
+            return self._error(err)
+        return self.json(result)
+
+
+class PhoneDoorbellFcmUnregisterView(_PhoneDoorbellView):
+    url = "/api/habix_confirm/phone/doorbell/fcm/unregister"
+    name = "api:habix_confirm:phone_doorbell_fcm_unregister"
+
+    async def post(self, request: web.Request) -> web.Response:
+        device_id, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        return self.json(await self._doorbell(
+            request).async_unregister_fcm(device_id, user_id))
+
+
+class PhoneDoorbellSessionView(_PhoneDoorbellView):
+    """GET stato chiamata corrente (polling schermata citofono)."""
+
+    url = "/api/habix_confirm/phone/doorbell/session"
+    name = "api:habix_confirm:phone_doorbell_session"
+
+    async def get(self, request: web.Request) -> web.Response:
+        _, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        try:
+            return self.json(
+                self._doorbell(request).session_state(user_id))
+        except DoorbellError as err:
+            return self._error(err)
+
+
+class PhoneDoorbellSnapshotView(_PhoneDoorbellView):
+    """GET snapshot proxy: byte immagine, mai URL/token camera HA."""
+
+    url = "/api/habix_confirm/phone/doorbell/snapshot"
+    name = "api:habix_confirm:phone_doorbell_snapshot"
+
+    async def get(self, request: web.Request) -> web.Response:
+        _, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        try:
+            content, content_type = await self._doorbell(
+                request).async_snapshot(
+                    user_id,
+                    session_id=request.query.get("session_id"),
+                    fresh=request.query.get("fresh") in ("1", "true"))
+        except DoorbellError as err:
+            return self._error(err)
+        return web.Response(
+            body=content, content_type=content_type,
+            headers={"Cache-Control": "no-store"})
+
+
+class PhoneDoorbellOpenView(_PhoneDoorbellView):
+    """POST apri cancello/porta: idempotente per sessione."""
+
+    url = "/api/habix_confirm/phone/doorbell/open"
+    name = "api:habix_confirm:phone_doorbell_open"
+
+    async def post(self, request: web.Request) -> web.Response:
+        device_id, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        body = await self._body(request)
+        try:
+            result = await self._doorbell(request).async_open(
+                body.get("session_id"), device_id, user_id,
+                body.get("idempotency_key"))
+        except DoorbellError as err:
+            return self._error(err)
+        return self.json(result)
+
+
+class PhoneDoorbellRejectView(_PhoneDoorbellView):
+    url = "/api/habix_confirm/phone/doorbell/reject"
+    name = "api:habix_confirm:phone_doorbell_reject"
+
+    async def post(self, request: web.Request) -> web.Response:
+        device_id, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        body = await self._body(request)
+        try:
+            result = await self._doorbell(request).async_reject(
+                body.get("session_id"), device_id, user_id)
+        except DoorbellError as err:
+            return self._error(err)
+        return self.json(result)
+
+
+class PhoneDoorbellWebRtcConfigView(_PhoneDoorbellView):
+    """GET config WebRTC camera (ICE server) formato frontend HA."""
+
+    url = "/api/habix_confirm/phone/doorbell/webrtc/config"
+    name = "api:habix_confirm:phone_doorbell_webrtc_config"
+
+    async def get(self, request: web.Request) -> web.Response:
+        _, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        try:
+            result = await self._doorbell(
+                request).async_webrtc_config(user_id)
+        except DoorbellError as err:
+            return self._error(err)
+        return self.json(result)
+
+
+class PhoneDoorbellWebRtcOfferView(_PhoneDoorbellView):
+    """POST offer SDP; risposta con answer o stato pending+polling."""
+
+    url = "/api/habix_confirm/phone/doorbell/webrtc/offer"
+    name = "api:habix_confirm:phone_doorbell_webrtc_offer"
+
+    async def post(self, request: web.Request) -> web.Response:
+        device_id, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        body = await self._body(request)
+        try:
+            result = await self._doorbell(
+                request).async_webrtc_offer(
+                    body.get("session_id"), device_id, user_id,
+                    body.get("offer_sdp") or body.get("offer"))
+        except DoorbellError as err:
+            return self._error(err)
+        return self.json(result)
+
+
+class PhoneDoorbellWebRtcMessagesView(_PhoneDoorbellView):
+    """GET messaggi signaling (answer/candidate/error) da seq `since`."""
+
+    url = ("/api/habix_confirm/phone/doorbell/webrtc/"
+           "{webrtc_session_id}/messages")
+    name = "api:habix_confirm:phone_doorbell_webrtc_messages"
+
+    async def get(self, request: web.Request,
+                  webrtc_session_id: str) -> web.Response:
+        device_id, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        try:
+            result = self._doorbell(request).webrtc_messages(
+                webrtc_session_id, device_id, user_id,
+                request.query.get("since", 0))
+        except DoorbellError as err:
+            return self._error(err)
+        return self.json(result)
+
+
+class PhoneDoorbellWebRtcCandidateView(_PhoneDoorbellView):
+    url = ("/api/habix_confirm/phone/doorbell/webrtc/"
+           "{webrtc_session_id}/candidate")
+    name = "api:habix_confirm:phone_doorbell_webrtc_candidate"
+
+    async def post(self, request: web.Request,
+                   webrtc_session_id: str) -> web.Response:
+        device_id, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        body = await self._body(request)
+        try:
+            result = await self._doorbell(
+                request).async_webrtc_candidate(
+                    webrtc_session_id, device_id, user_id,
+                    body.get("candidate", body))
+        except DoorbellError as err:
+            return self._error(err)
+        return self.json(result)
+
+
+class PhoneDoorbellWebRtcCloseView(_PhoneDoorbellView):
+    url = ("/api/habix_confirm/phone/doorbell/webrtc/"
+           "{webrtc_session_id}/close")
+    name = "api:habix_confirm:phone_doorbell_webrtc_close"
+
+    async def post(self, request: web.Request,
+                   webrtc_session_id: str) -> web.Response:
+        device_id, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        try:
+            result = self._doorbell(request).webrtc_close(
+                webrtc_session_id, device_id, user_id)
+        except DoorbellError as err:
+            return self._error(err)
+        return self.json(result)

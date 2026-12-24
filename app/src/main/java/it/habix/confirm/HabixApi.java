@@ -5,9 +5,7 @@ import android.content.SharedPreferences;
 
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
@@ -154,6 +152,100 @@ final class HabixApi {
             "Aggiorna Home Assistant: per i widget Casa serve "
                     + "Habix Confirm 0.1.8 o successiva.";
 
+    // --- Habix Citofono: contratto in DoorbellContract. Stesso
+    // Bearer del telefono abbinato; 404 = backend citofono assente
+    // in Home Assistant (aggiornare Habix Confirm), mai un finto ok.
+
+    private static final String DOORBELL_OLD =
+            "Citofono non disponibile in Home Assistant: aggiorna "
+                    + "Habix Confirm e riprova.";
+
+    static JSONObject doorbellRegisterFcmToken(Context ctx,
+                                               String token)
+            throws Exception {
+        String appVersion = "";
+        try {
+            appVersion = ctx.getPackageManager()
+                    .getPackageInfo(ctx.getPackageName(), 0)
+                    .versionName;
+        } catch (Exception ignored) {
+            // Versione solo informativa per il backend.
+        }
+        JSONObject body = new JSONObject()
+                .put("fcm_token", token)
+                .put("platform", "android")
+                .put("app_version", appVersion == null
+                        ? "" : appVersion);
+        return http(ctx, "POST",
+                DoorbellContract.API_PREFIX + "/fcm/register", body,
+                DOORBELL_OLD);
+    }
+
+    /** Stato chiamata: {session|null, last_session, ...}. */
+    static JSONObject doorbellSession(Context ctx) throws Exception {
+        return http(ctx, "GET",
+                DoorbellContract.API_PREFIX + "/session", null,
+                DOORBELL_OLD);
+    }
+
+    /** Snapshot come byte immagine (JPEG/PNG), non JSON. */
+    static byte[] doorbellSnapshot(Context ctx, String sessionId)
+            throws Exception {
+        Raw raw = rawHttp(ctx, "GET",
+                DoorbellContract.API_PREFIX + "/snapshot"
+                        + "?session_id=" + encode(sessionId)
+                        + "&fresh=1", null, 15000);
+        if (raw.code < 200 || raw.code >= 300) {
+            throw errorFor(raw, DOORBELL_OLD);
+        }
+        return raw.bytes;
+    }
+
+    static JSONObject doorbellOpen(Context ctx, String sessionId)
+            throws Exception {
+        return http(ctx, "POST",
+                DoorbellContract.API_PREFIX + "/open",
+                new JSONObject().put("session_id", sessionId)
+                        .put("idempotency_key",
+                                sessionId + "-open"),
+                DOORBELL_OLD, 20000);
+    }
+
+    static JSONObject doorbellReject(Context ctx, String sessionId)
+            throws Exception {
+        return http(ctx, "POST",
+                DoorbellContract.API_PREFIX + "/reject",
+                new JSONObject().put("session_id", sessionId),
+                DOORBELL_OLD);
+    }
+
+    /**
+     * Richiesta grezza per il bridge WebView WebRTC: il token resta
+     * nel codice nativo, la pagina inline non lo vede mai. Solo
+     * percorsi citofono, solo GET/POST.
+     *
+     * @return {status:int, body:String}
+     */
+    static JSONObject doorbellBridgeRequest(Context ctx,
+                                            String method,
+                                            String path,
+                                            String bodyJson)
+            throws Exception {
+        if (!DoorbellContract.isDoorbellApiPath(path)
+                || !("GET".equals(method) || "POST".equals(method))) {
+            throw new ApiException(400, "Percorso non consentito.");
+        }
+        JSONObject body = null;
+        if (bodyJson != null && !bodyJson.isEmpty()) {
+            body = new JSONObject(bodyJson);
+        }
+        Raw raw = rawHttp(ctx, method, path, body, 20000);
+        return new JSONObject()
+                .put("status", raw.code)
+                .put("body", new String(raw.bytes,
+                        StandardCharsets.UTF_8));
+    }
+
     static String baseUrl(Context ctx) {
         String base = prefs(ctx).getString("ha_url", "");
         return base == null ? "" : base;
@@ -171,6 +263,60 @@ final class HabixApi {
                                    String path, JSONObject body,
                                    String notFoundMessage)
             throws Exception {
+        return http(ctx, method, path, body, notFoundMessage, 15000);
+    }
+
+    private static JSONObject http(Context ctx, String method,
+                                   String path, JSONObject body,
+                                   String notFoundMessage,
+                                   int readTimeoutMs)
+            throws Exception {
+        Raw raw = rawHttp(ctx, method, path, body, readTimeoutMs);
+        if (raw.code < 200 || raw.code >= 300) {
+            throw errorFor(raw, notFoundMessage);
+        }
+        try {
+            String text = new String(raw.bytes,
+                    StandardCharsets.UTF_8);
+            return text.isEmpty()
+                    ? new JSONObject() : new JSONObject(text);
+        } catch (Exception parseError) {
+            return new JSONObject();
+        }
+    }
+
+    private static ApiException errorFor(Raw raw,
+                                         String notFoundMessage) {
+        String detail = "";
+        try {
+            JSONObject json = new JSONObject(new String(raw.bytes,
+                    StandardCharsets.UTF_8));
+            detail = json.optString("error",
+                    json.optString("message", ""));
+        } catch (Exception ignored) {
+            // Corpo non JSON: resta il solo codice HTTP.
+        }
+        if (raw.code == 404) {
+            return new ApiException(raw.code, notFoundMessage);
+        }
+        return new ApiException(raw.code,
+                "Home Assistant ha risposto " + raw.code
+                        + (detail.isEmpty() ? "." : ": " + detail));
+    }
+
+    private static final class Raw {
+        final int code;
+        final byte[] bytes;
+
+        Raw(int code, byte[] bytes) {
+            this.code = code;
+            this.bytes = bytes;
+        }
+    }
+
+    private static Raw rawHttp(Context ctx, String method,
+                               String path, JSONObject body,
+                               int readTimeoutMs) throws Exception {
         SharedPreferences p = prefs(ctx);
         String base = p.getString("ha_url", "");
         if (base == null || base.isEmpty()
@@ -181,7 +327,7 @@ final class HabixApi {
                 new URL(base + path).openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(10000);
-        conn.setReadTimeout(15000);
+        conn.setReadTimeout(readTimeoutMs);
         conn.setRequestProperty("Content-Type", "application/json");
         conn.setRequestProperty("Authorization",
                 "Bearer " + p.getString("device_token", ""));
@@ -195,32 +341,16 @@ final class HabixApi {
         int code = conn.getResponseCode();
         InputStream in = code >= 200 && code < 300
                 ? conn.getInputStream() : conn.getErrorStream();
-        StringBuilder sb = new StringBuilder();
+        java.io.ByteArrayOutputStream out =
+                new java.io.ByteArrayOutputStream();
         if (in != null) {
-            try (BufferedReader r = new BufferedReader(
-                    new InputStreamReader(in, StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
-                    sb.append(line);
-                }
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
             }
+            in.close();
         }
-        JSONObject json;
-        try {
-            json = sb.length() == 0
-                    ? new JSONObject() : new JSONObject(sb.toString());
-        } catch (Exception parseError) {
-            json = new JSONObject();
-        }
-        if (code < 200 || code >= 300) {
-            String detail = json.optString("error",
-                    json.optString("message", ""));
-            if (code == 404) {
-                throw new ApiException(code, notFoundMessage);
-            }
-            throw new ApiException(code, "Home Assistant ha risposto "
-                    + code + (detail.isEmpty() ? "." : ": " + detail));
-        }
-        return json;
+        return new Raw(code, out.toByteArray());
     }
 }

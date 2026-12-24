@@ -1,9 +1,12 @@
 """Costanti Habix Confirm."""
 
 DOMAIN = "habix_confirm"
-VERSION = "0.1.11"
+VERSION = "0.2.0"
 EVENT_CONFIRMED = "habix_confirm_confirmed"
 EVENT_DENIED = "habix_confirm_denied"
+# Citofono (modulo doorbell): suonata e chiusura sessione chiamata.
+EVENT_DOORBELL_RING = "habix_confirm_doorbell_ring"
+EVENT_DOORBELL_ENDED = "habix_confirm_doorbell_ended"
 PAIRING_TTL_SECONDS = 600
 CHALLENGE_TTL_SECONDS = 90
 
@@ -20,7 +23,7 @@ PANEL_URL = "/habix_confirm/habix-confirm-panel.js"
 # App Android: versione disponibile per il primo download dal
 # pannello. Va allineata ad app-version.json a ogni release dell'app
 # (l'app poi si aggiorna da sola dall'interno).
-APP_VERSION = "0.4.2"
+APP_VERSION = "0.5.0"
 APP_APK_URL = (
     "https://raw.githubusercontent.com/LiuckHomeLab/ha-habix-confirm"
     f"/main/habix-confirm-{APP_VERSION}.apk"

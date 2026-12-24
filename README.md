@@ -171,6 +171,30 @@ device, mai un parametro):
 Errori onesti: 401 token assente/non valido, 403 non consentito,
 404 non trovato, 503 modulo assente/non disponibile.
 
+## Citofono: backend telefono (prototipo FCM)
+
+Modulo separato `doorbell.py`, generico e senza default personali:
+dalle opzioni dell'integrazione (solo amministratore) entità
+suonata (`event`/`binary_sensor`), camera, snapshot, serratura,
+servizio rifiuto opzionale, utenti autorizzati (vuoto = tutti i
+telefoni abbinati), TTL chiamata e credenziale Firebase (percorso
+file JSON service account consigliato, oppure contenuto write-only
+nelle opzioni; mai loggata né restituita all'app).
+
+La suonata crea una sessione chiamata con TTL e manda push FCM
+HTTP v1 data-only ad alta priorità ai telefoni abbinati autorizzati
+(token FCM registrati dall'app, persistenti in store dedicato).
+Endpoint telefono con lo stesso token del pairing: registrazione
+token FCM, stato sessione, snapshot proxy, apertura idempotente con
+feedback stato serratura, rifiuto, signaling WebRTC inoltrato alla
+camera HA (provider go2rtc o nativo; 501 onesto se la camera non
+supporta WebRTC, ripiego snapshot). Servizio admin
+`habix_confirm.doorbell_test_ring` per la suonata di prova; eventi
+`habix_confirm_doorbell_ring` / `_ended` per automazioni.
+Contratto completo app: [docs/doorbell-api.md](docs/doorbell-api.md);
+lato Android (schermata chiamata, WebRTC in WebView, build
+Firebase senza Gradle): [docs/citofono-android.md](docs/citofono-android.md).
+
 ## API per altre integrazioni Habix
 
 Le integrazioni Habix possono creare sfide dal manager (`hass.data["habix_confirm"]`): `create_challenge(...)` invia la notifica Companion di default; con `notify=False` non parte nessuna notifica, per richieste già in primo piano sul telefono (es. widget). `notify_service_for_user(user_id)` restituisce il servizio Companion completo dell'utente (`notify.mobile_app_...`) solo con match univoco, altrimenti `None`; `device_for_token(token)` identifica il telefono abbinato dal suo token.
@@ -193,3 +217,7 @@ Le integrazioni Habix possono creare sfide dal manager (`hass.data["habix_confir
 - Il metodo in evento/audit è verificato lato server: la firma deve
   valere con la chiave registrata per quel metodo, quindi una firma
   PIN non può dichiararsi impronta.
+- Citofono: endpoint solo per telefoni abbinati di utenti
+  autorizzati nelle opzioni; credenziale Firebase mai in log,
+  risposte app o repository; apertura serratura una sola volta per
+  sessione di chiamata.

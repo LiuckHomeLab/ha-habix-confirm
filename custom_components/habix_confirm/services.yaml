@@ -47,3 +47,6 @@ revoke_device:
       required: true
       selector:
         text:
+doorbell_test_ring:
+  name: Prova suonata citofono
+  description: Simula una suonata citofono (sessione chiamata + push FCM ai telefoni autorizzati) senza suonare davvero. Solo amministratori, citofono attivo nelle opzioni.

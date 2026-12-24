@@ -1,29 +1,62 @@
 {
-  "config": {
-    "abort": {
-      "already_configured": "Habix Confirm è già configurata."
+    "config": {
+        "abort": {
+            "already_configured": "Habix Confirm \u00e8 gi\u00e0 configurata."
+        },
+        "error": {
+            "invalid_doorbell_options": "Opzioni citofono non valide: controlla servizio rifiuto (formato dominio.servizio) e Project ID Firebase.",
+            "invalid_firebase_json": "JSON service account Firebase non valido o incompleto. Controlla di aver incollato tutto il file scaricato da Firebase (Impostazioni progetto \u2192 Account di servizio \u2192 Genera nuova chiave privata)."
+        },
+        "step": {
+            "user": {
+                "data": {
+                    "alarm_entity": "Allarme (widget Casa)",
+                    "doorbell_authorized_users": "Citofono: utenti autorizzati (vuoto = tutti i telefoni abbinati)",
+                    "doorbell_camera_entity": "Citofono: camera (video)",
+                    "doorbell_enabled": "Citofono attivo",
+                    "doorbell_event_entity": "Citofono: entit\u00e0 suonata (evento o sensore)",
+                    "doorbell_lock_entity": "Citofono: serratura da aprire",
+                    "doorbell_reject_service": "Citofono: servizio rifiuto (opzionale, es. script.rifiuta_citofono)",
+                    "doorbell_ring_event_types": "Citofono: tipi evento suonata (opzionale, separati da virgola)",
+                    "doorbell_session_ttl_seconds": "Citofono: durata chiamata (secondi)",
+                    "doorbell_snapshot_entity": "Citofono: snapshot (vuoto = camera)",
+                    "firebase_project_id": "Firebase: Project ID (vuoto = dal service account)",
+                    "firebase_service_account_json": "Firebase: contenuto JSON service account (alternativa al percorso)",
+                    "firebase_service_account_path": "Firebase: percorso file JSON service account (consigliato)",
+                    "garage_cover_entity": "Basculante / garage (widget Casa)"
+                },
+                "description": "Conferma identit\u00e0 dal telefono (impronta o PIN del telefono), per allarme, Key Vault e automazioni.\n\nWidget \u00abCasa\u00bb: entit\u00e0 mostrate nell'app Habix Home. Opzionali.\n\nCitofono (opzionale): se attivi, la suonata dell'entit\u00e0 evento scelta manda una chiamata push ai telefoni abbinati degli utenti autorizzati (vuoto = tutti gli utenti con telefono abbinato), con snapshot, video WebRTC se la camera lo supporta in Home Assistant e apertura serratura. Per le push serve un progetto Firebase: indica il percorso del file JSON service account nella cartella di configurazione (consigliato) oppure incolla il contenuto JSON. La credenziale resta solo in Home Assistant e non viene mai mostrata di nuovo.",
+                "title": "Habix Confirm"
+            }
+        }
     },
-    "step": {
-      "user": {
-        "title": "Habix Confirm",
-        "description": "Conferma identità dal telefono (impronta o PIN del telefono), per allarme, Key Vault e automazioni. Entità mostrate nel widget «Casa a colpo d'occhio» dell'app Habix Home. Opzionali: senza scelta il widget dichiara «Non configurato».",
-        "data": {
-          "alarm_entity": "Allarme (widget Casa)",
-          "garage_cover_entity": "Basculante / garage (widget Casa)"
+    "options": {
+        "error": {
+            "invalid_doorbell_options": "Opzioni citofono non valide: controlla servizio rifiuto (formato dominio.servizio) e Project ID Firebase.",
+            "invalid_firebase_json": "JSON service account Firebase non valido o incompleto. Controlla di aver incollato tutto il file scaricato da Firebase (Impostazioni progetto \u2192 Account di servizio \u2192 Genera nuova chiave privata)."
+        },
+        "step": {
+            "init": {
+                "data": {
+                    "alarm_entity": "Allarme (widget Casa)",
+                    "doorbell_authorized_users": "Citofono: utenti autorizzati (vuoto = tutti i telefoni abbinati)",
+                    "doorbell_camera_entity": "Citofono: camera (video)",
+                    "doorbell_enabled": "Citofono attivo",
+                    "doorbell_event_entity": "Citofono: entit\u00e0 suonata (evento o sensore)",
+                    "doorbell_lock_entity": "Citofono: serratura da aprire",
+                    "doorbell_reject_service": "Citofono: servizio rifiuto (opzionale, es. script.rifiuta_citofono)",
+                    "doorbell_ring_event_types": "Citofono: tipi evento suonata (opzionale, separati da virgola)",
+                    "doorbell_session_ttl_seconds": "Citofono: durata chiamata (secondi)",
+                    "doorbell_snapshot_entity": "Citofono: snapshot (vuoto = camera)",
+                    "firebase_project_id": "Firebase: Project ID (vuoto = dal service account)",
+                    "firebase_service_account_json": "Firebase: nuovo contenuto JSON service account (vuoto = conserva)",
+                    "firebase_service_account_json_clear": "Firebase: rimuovi contenuto JSON salvato",
+                    "firebase_service_account_path": "Firebase: percorso file JSON service account (consigliato)",
+                    "garage_cover_entity": "Basculante / garage (widget Casa)"
+                },
+                "description": "Widget \u00abCasa\u00bb: entit\u00e0 mostrate nell'app Habix Home, cambiabili anche dal pannello Habix Confirm (solo amministratore). Campo vuoto = non configurato.\n\nCitofono: suonata, camera, snapshot e serratura generiche; utenti autorizzati vuoto = tutti gli utenti con telefono abbinato. Firebase: percorso file JSON service account (consigliato) oppure contenuto JSON. Il contenuto JSON \u00e8 write-only: vuoto conserva quello salvato, usa la casella dedicata per rimuoverlo. La credenziale resta solo in Home Assistant e non viene mai mostrata di nuovo.",
+                "title": "Widget Casa e Citofono"
+            }
         }
-      }
     }
-  },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Widget Casa",
-        "description": "Entità mostrate nel widget «Casa a colpo d'occhio» dell'app Habix Home. Opzionali: senza scelta il widget dichiara «Non configurato». Puoi cambiarle anche dal pannello Habix Confirm (solo amministratore).",
-        "data": {
-          "alarm_entity": "Allarme (widget Casa)",
-          "garage_cover_entity": "Basculante / garage (widget Casa)"
-        }
-      }
-    }
-  }
 }
