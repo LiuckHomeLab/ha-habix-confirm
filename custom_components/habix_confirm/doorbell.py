@@ -506,6 +506,10 @@ class DoorbellManager:
         self._session: dict[str, Any] | None = None
         self._last_session: dict[str, Any] | None = None
         self._webrtc: dict[str, dict[str, Any]] = {}
+        # (device, chiamata) -> (avvio client, generazione): una
+        # offerta vecchia arrivata tardi non deve chiudere la nuova.
+        self._webrtc_latest_client: dict[
+            tuple[str, str], tuple[int, int]] = {}
         self._unsub_state: Callable[[], None] | None = None
         self._expiry_handle: Any = None
         self._action_lock = asyncio.Lock()
@@ -664,7 +668,7 @@ class DoorbellManager:
         self._unsubscribe()
         self._cancel_expiry()
         for webrtc_id in list(self._webrtc):
-            self._close_webrtc(webrtc_id)
+            self._close_webrtc(webrtc_id, reason="unload")
 
     def _on_state_changed(self, event: Any) -> None:
         data = getattr(event, "data", None)
@@ -732,8 +736,9 @@ class DoorbellManager:
             "ended_at": session["ended_at"], "end_reason": reason}
         self._cancel_expiry()
         for webrtc_id, entry in list(self._webrtc.items()):
-            if entry.get("call_session_id") == session["session_id"]:
-                self._close_webrtc(webrtc_id)
+            if entry.get("call_session_id") == session["session_id"] \
+                    and not entry.get("closed"):
+                self._close_webrtc(webrtc_id, reason="call_ended")
         self._fire_event(EVENT_DOORBELL_ENDED, {
             "session_id": session["session_id"], "state": state,
             "reason": reason, "user_id": user_id})
@@ -1365,6 +1370,8 @@ class DoorbellManager:
     async def async_webrtc_offer(
             self, session_id: Any, device_id: str, user_id: str,
             offer_sdp: Any, wait_seconds: float = 0.0,
+            client_started_at: Any = None,
+            client_generation: Any = None,
     ) -> dict[str, Any]:
         """Avvia l'offer SDP e restituisce subito la sessione.
 
@@ -1410,20 +1417,48 @@ class DoorbellManager:
             raise DoorbellError(
                 501, "La camera citofono non supporta WebRTC in Home "
                 "Assistant: usa lo snapshot.", "webrtc_not_supported")
+        # Generazione client (app 0.5.8+): Rispondi/retry puo'
+        # avviare una nuova negoziazione mentre la POST della
+        # precedente e' ancora in volo. Se la vecchia offerta
+        # arriva dopo la nuova, rifiutala prima dell'handler:
+        # altrimenti la pulizia qui sotto chiuderebbe la sessione
+        # corrente e il polling vedrebbe "Sessione video non
+        # trovata". Tuple confrontabile anche dopo reload WebView
+        # (nuovo avvio, generazione che riparte da 1).
+        client_key: tuple[int, int] | None = None
+        try:
+            started = int(client_started_at or 0)
+            generation = int(client_generation or 0)
+        except (TypeError, ValueError):
+            started = generation = 0
+        if started > 0 and generation > 0:
+            client_key = (started, generation)
+            latest_key = (device_id, session["session_id"])
+            latest = self._webrtc_latest_client.get(latest_key)
+            if latest is not None and client_key <= latest:
+                raise DoorbellError(
+                    409, "Sessione video sostituita da una "
+                    "negoziazione piu' recente.",
+                    "webrtc_session_superseded")
+            self._webrtc_latest_client[latest_key] = client_key
+        self._purge_webrtc_tombstones()
         # Un telefono, una sessione video: retry/Rispondi non deve
         # lasciare la precedente offerta pending a occupare l'unico
         # peer slot di camere come BTicino. Chiudi le vecchie dello
         # stesso dispositivo prima di registrare la nuova.
         for old_id, old in list(self._webrtc.items()):
-            if old.get("device_id") == device_id:
-                self._close_webrtc(old_id)
+            if old.get("device_id") == device_id \
+                    and not old.get("closed"):
+                self._close_webrtc(old_id, reason="superseded")
         webrtc_id = uuid.uuid4().hex
         entry: dict[str, Any] = {
             "webrtc_session_id": webrtc_id,
             "call_session_id": session["session_id"],
             "device_id": device_id, "user_id": user_id,
             "entity_id": entity_id, "messages": [], "seq": 0,
-            "closed": False, "created_at": int(self._now()),
+            "closed": False, "closed_at": None,
+            "closed_reason": None, "client_key": client_key,
+            "created_at": int(self._now()),
             "answer_event": asyncio.Event(),
             "handler_started": asyncio.Event(),
             "handler_state": "starting",
@@ -1480,6 +1515,27 @@ class DoorbellManager:
             "diagnostics": self._webrtc_diagnostics(entry),
         }
 
+    def _purge_webrtc_tombstones(self) -> None:
+        """Dimentica sessioni chiuse vecchie (tombstone polling).
+
+        Una sessione sostituita/chiusa resta interrogabile per
+        qualche minuto: il polling della negoziazione precedente
+        riceve ``closed: true`` invece di un 404 che l'app
+        mostrerebbe come errore della sessione corrente.
+        """
+        now = self._now()
+        closed = [(eid, e) for eid, e in self._webrtc.items()
+                  if e.get("closed")]
+        for eid, entry in closed:
+            if now - float(entry.get("closed_at") or now) > 180:
+                del self._webrtc[eid]
+        closed = sorted(
+            ((eid, e) for eid, e in self._webrtc.items()
+             if e.get("closed")),
+            key=lambda item: float(item[1].get("closed_at") or 0))
+        for eid, _entry in closed[:-20]:
+            del self._webrtc[eid]
+
     async def _async_run_webrtc_offer(
             self, entry: dict[str, Any], entity: Any,
             provider_handler: Any, handler: Any,
@@ -1531,6 +1587,11 @@ class DoorbellManager:
             "last_error_code": entry.get("last_error_code"),
             "last_error_message": entry.get("last_error_message"),
             "handler_kind": entry.get("handler_kind"),
+            "closed": bool(entry.get("closed")),
+            "closed_reason": entry.get("closed_reason"),
+            "client_generation": (
+                entry["client_key"][1]
+                if entry.get("client_key") else None),
             "offer": entry.get("offer_summary"),
         }
 
@@ -1602,6 +1663,7 @@ class DoorbellManager:
             "ok": True,
             "webrtc_session_id": entry["webrtc_session_id"],
             "closed": entry["closed"],
+            "closed_reason": entry.get("closed_reason"),
             "messages": [m for m in entry["messages"]
                          if m["seq"] > since_seq],
             "next_since": entry["seq"],
@@ -1668,14 +1730,23 @@ class DoorbellManager:
             self, webrtc_session_id: Any, device_id: str,
             user_id: str) -> dict[str, Any]:
         entry = self._require_webrtc(webrtc_session_id, device_id, user_id)
-        self._close_webrtc(entry["webrtc_session_id"])
-        return {"ok": True, "closed": True}
+        self._close_webrtc(entry["webrtc_session_id"],
+                           reason="client_close")
+        return {"ok": True, "closed": True,
+                "closed_reason": entry.get("closed_reason")}
 
-    def _close_webrtc(self, webrtc_session_id: str) -> None:
-        entry = self._webrtc.pop(webrtc_session_id, None)
+    def _close_webrtc(self, webrtc_session_id: str,
+                      reason: str = "closed") -> None:
+        # Tombstone, non pop: polling/candidati tardivi della
+        # negoziazione sostituita devono vedere closed=true,
+        # non 404. La camera viene chiusa una sola volta.
+        entry = self._webrtc.get(webrtc_session_id)
         if not entry or entry["closed"]:
             return
         entry["closed"] = True
+        entry["closed_at"] = self._now()
+        entry["closed_reason"] = reason
+        entry["answer_event"].set()
         # Non cancellare l'handler: con BTicino puo' essere in
         # attesa dell'ack Netatmo; cancellarlo impedirebbe la
         # terminate della sessione appena creata e lascerebbe il

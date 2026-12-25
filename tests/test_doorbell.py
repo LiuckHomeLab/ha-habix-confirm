@@ -564,6 +564,38 @@ async def main():
     assert delayed_messages["diagnostics"]["answer_received"] is True
     assert manager.webrtc_close(
         delayed_id, "dev-1", "user-anna")["closed"]
+    # Tombstone: polling tardivo vede closed, non 404; close
+    # idempotente e camera chiusa una sola volta.
+    tomb = manager.webrtc_messages(delayed_id, "dev-1", "user-anna")
+    assert tomb["closed"] and tomb["closed_reason"] == "client_close"
+    assert manager.webrtc_close(
+        delayed_id, "dev-1", "user-anna")["closed"]
+    assert delayed_camera.closed.count(delayed_id) == 1
+
+    # Regressione Rispondi: nuova negoziazione sostituisce la
+    # pending; una vecchia offerta (generazione minore) arrivata
+    # dopo viene rifiutata senza chiudere la corrente.
+    first = await manager.async_webrtc_offer(
+        fourth["session"]["session_id"], "dev-1", "user-anna",
+        "v=0 offer", client_started_at=1000, client_generation=1)
+    second = await manager.async_webrtc_offer(
+        fourth["session"]["session_id"], "dev-1", "user-anna",
+        "v=0 offer", client_started_at=1000, client_generation=2)
+    first_poll = manager.webrtc_messages(
+        first["webrtc_session_id"], "dev-1", "user-anna")
+    assert first_poll["closed"]
+    assert first_poll["closed_reason"] == "superseded"
+    await expect_error(
+        manager.async_webrtc_offer(
+            fourth["session"]["session_id"], "dev-1", "user-anna",
+            "v=0 offer", client_started_at=1000,
+            client_generation=1),
+        409, "webrtc_session_superseded")
+    current = manager.webrtc_messages(
+        second["webrtc_session_id"], "dev-1", "user-anna")
+    assert not current["closed"]
+    manager.webrtc_close(
+        second["webrtc_session_id"], "dev-1", "user-anna")
 
     # --- Credenziale da percorso file (consigliata).
     with tempfile.TemporaryDirectory() as tmp:

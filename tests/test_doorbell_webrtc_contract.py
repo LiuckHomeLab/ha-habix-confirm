@@ -1,4 +1,4 @@
-"""Contratto client WebRTC citofono (app 0.5.7).
+"""Contratto client WebRTC citofono (app 0.5.8).
 
 Regressioni dal test reale BTicino: video fermo su connessione.
 1. L'app attendeva la raccolta ICE completa prima dell'offer e il
@@ -65,7 +65,7 @@ def test_offer_matches_ha_frontend_shape():
 def test_pending_offer_closed_on_stop_and_timeout():
     assert "pendingId=myId" in ACTIVITY
     assert "var id=webrtcId||pendingId" in ACTIVITY
-    assert "encodeURIComponent(myId)+'/close'" in ACTIVITY
+    assert "encodeURIComponent(state.myId)+'/close'" in ACTIVITY
 
 
 def test_backend_supersedes_and_never_cancels_handler():
@@ -73,3 +73,17 @@ def test_backend_supersedes_and_never_cancels_handler():
     assert "task.cancel()" not in BACKEND
     assert '"offer_summary": _offer_summary(offer_sdp)' in BACKEND
     assert '"handler_kind": "entity"' in BACKEND
+
+
+def test_stale_negotiation_cannot_kill_current():
+    # Rispondi durante la prima negoziazione: generazione client,
+    # attesa della POST offer precedente, stato per-connessione.
+    assert "connectSeq" in ACTIVITY
+    assert "client_generation:gen" in ACTIVITY
+    assert "client_started_at:clientStartedAt" in ACTIVITY
+    assert "prev.offerSettled" in ACTIVITY
+    assert "state.since" in ACTIVITY
+    assert "closedReason==='superseded'" in ACTIVITY
+    assert "webrtc_session_superseded" in BACKEND
+    assert "_purge_webrtc_tombstones" in BACKEND
+    assert 'reason="superseded"' in BACKEND

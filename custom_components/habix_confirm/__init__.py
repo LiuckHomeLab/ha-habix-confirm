@@ -703,7 +703,9 @@ class PhoneDoorbellWebRtcOfferView(_PhoneDoorbellView):
             result = await self._doorbell(
                 request).async_webrtc_offer(
                     body.get("session_id"), device_id, user_id,
-                    body.get("offer_sdp") or body.get("offer"))
+                    body.get("offer_sdp") or body.get("offer"),
+                    client_started_at=body.get("client_started_at"),
+                    client_generation=body.get("client_generation"))
         except DoorbellError as err:
             return self._error(err)
         return self.json(result)
