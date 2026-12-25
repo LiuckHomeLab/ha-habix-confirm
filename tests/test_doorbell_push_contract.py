@@ -1,0 +1,85 @@
+"""Contratto registrazione token FCM citofono (app 0.5.2).
+
+Regressione 0.5.1: il listener di successo veniva aggiunto con
+task.getClass().getMethod(...); l'implementazione di Task
+(com.google.android.gms.tasks.zzw) e' package-private, quindi
+invoke() lanciava IllegalAccessException, ingoiata in silenzio:
+token mai richiesto, targets=0 in Home Assistant.
+"""
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).parents[1]
+_PUSH_RAW = (ROOT / "app/src/main/java/it/habix/confirm/DoorbellPush.java").read_text()
+# Solo codice: i commenti descrivono il vecchio bug con gli stessi nomi.
+PUSH = re.sub(r"/\*.*?\*/", "", _PUSH_RAW, flags=re.S)
+PUSH = re.sub(r"//[^\n]*", "", PUSH)
+MAIN = (ROOT / "app/src/main/java/it/habix/confirm/MainActivity.java").read_text()
+MANIFEST = (ROOT / "app/src/main/AndroidManifest.xml").read_text()
+FIREBASE_BUILD = (ROOT / "tools/firebase_build.py").read_text()
+
+
+def test_reflection_uses_public_task_class_not_impl():
+    assert 'Class.forName(\n                    "com.google.android.gms.tasks.Task")' in PUSH
+    # Mai piu' metodi presi dalla classe runtime (package-private).
+    assert "task.getClass().getMethod" not in PUSH
+    assert "getClass().getMethod(\"addOnSuccessListener\"" not in PUSH
+
+
+def test_success_failure_and_canceled_listeners():
+    for listener, adder in (
+        ("OnSuccessListener", "addOnSuccessListener"),
+        ("OnFailureListener", "addOnFailureListener"),
+        ("OnCanceledListener", "addOnCanceledListener"),
+    ):
+        assert listener in PUSH
+        assert adder in PUSH
+
+
+def test_no_silent_skip_when_already_registered():
+    # PREF_REGISTERED e' solo diagnostica: la registrazione parte
+    # sempre, anche se token+istanza risultano gia' registrati.
+    register_body = PUSH.split("static void registerTokenIfPaired")[1].split(
+        "diagnosticText")[0]
+    assert "PREF_REGISTERED" not in register_body.split(
+        "registerTokenWithHa")[0]
+    body = PUSH.split("private static void registerTokenWithHa")[1]
+    assert "doorbellRegisterFcmToken" in body
+
+
+def test_errors_are_recorded_not_swallowed():
+    # Il vecchio catch silenzioso della 0.5.1 non deve tornare.
+    assert "SDK assente o non inizializzato" not in PUSH
+    assert "catch (Exception ignored)" not in PUSH
+    assert "setStatus(app, false" in PUSH
+    assert "diagnosticText" in PUSH
+
+
+def test_registration_on_every_foreground():
+    on_resume = MAIN.split("protected void onResume()")[1].split(
+        "protected void onPause()")[0]
+    assert "DoorbellPush" in on_resume
+    assert "registerTokenIfPaired" in on_resume
+    assert "isTransparentConfirm" in on_resume
+
+
+def test_doorbell_card_visible_with_retry_button():
+    assert 'sectionLabel("Citofono")' in MAIN
+    assert "Registra / Riprova token citofono" in MAIN
+    assert "refreshDoorbellStatus" in MAIN
+
+
+def test_base_fcm_service_not_duplicated_in_merge():
+    assert "com.google.firebase.messaging." in FIREBASE_BUILD
+    assert "FirebaseMessagingService" in FIREBASE_BUILD
+
+
+def test_app_version_aligned_manifest_and_update_channel():
+    version = re.search(r'android:versionName="([^"]+)"', MANIFEST).group(1)
+    code = int(re.search(r'android:versionCode="(\d+)"', MANIFEST).group(1))
+    channel = json.loads((ROOT / "app-version.json").read_text())
+    assert channel["version_name"] == version
+    assert channel["version_code"] == code
+    assert channel["apk_url"].endswith(f"habix-confirm-{version}.apk")
+    assert (ROOT / f"habix-confirm-{version}.apk").is_file()

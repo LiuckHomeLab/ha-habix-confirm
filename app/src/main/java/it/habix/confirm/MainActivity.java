@@ -128,6 +128,9 @@ public class MainActivity extends Activity {
     private Button notificationButton;
     private TextView widgetStatus;
     private LinearLayout widgetShortcutsBox;
+    private TextView doorbellStatus;
+    private Button doorbellRegisterButton;
+    private Button doorbellNotificationButton;
     private TextView identityStatus;
     private EditText identityCodeField;
     private Button identityButton;
@@ -206,8 +209,12 @@ public class MainActivity extends Activity {
             // chiudeva l'app. Si chiede solo dal pulsante esplicito
             // nella scheda Aggiornamenti.
             runOptional(this::refreshNotificationButton);
-            // Citofono: registra il token FCM in Home Assistant se
-            // questa build include Firebase (altrimenti no-op).
+            // Citofono: a ogni apertura chiede un token fresco a
+            // Firebase e lo registra in Home Assistant; esito
+            // sempre visibile nella scheda Citofono.
+            DoorbellPush.setStatusListener(
+                    this::refreshDoorbellStatus);
+            runOptional(this::refreshDoorbellStatus);
             runOptional(() -> DoorbellPush
                     .registerTokenIfPaired(this));
         }
@@ -236,6 +243,35 @@ public class MainActivity extends Activity {
         notificationButton.setVisibility(
                 notificationPermissionGranted()
                         ? View.GONE : View.VISIBLE);
+        if (doorbellNotificationButton != null) {
+            doorbellNotificationButton.setVisibility(
+                    notificationPermissionGranted()
+                            ? View.GONE : View.VISIBLE);
+        }
+        refreshDoorbellStatus();
+    }
+
+    /** Scheda Citofono: diagnostica FCM leggibile senza logcat. */
+    private void refreshDoorbellStatus() {
+        if (doorbellStatus == null) {
+            return;
+        }
+        main.post(() -> {
+            if (doorbellStatus == null) {
+                return;
+            }
+            doorbellStatus.setText(DoorbellPush.diagnosticText(
+                    this, appVersionName(),
+                    notificationPermissionGranted()));
+            doorbellStatus.setTextColor(
+                    DoorbellPush.lastStatusOk(this) ? GREEN : MUTED);
+            boolean inFlight = DoorbellPush.registrationInFlight();
+            doorbellRegisterButton.setEnabled(!inFlight);
+            doorbellRegisterButton.setAlpha(inFlight ? 0.45f : 1f);
+            doorbellRegisterButton.setText(inFlight
+                    ? "Registrazione in corso…"
+                    : "Registra / Riprova token citofono");
+        });
     }
 
     /** Permesso notifiche (Android 13+) per l'avviso aggiornamento:
@@ -274,6 +310,16 @@ public class MainActivity extends Activity {
         resumed = true;
         runOptional(this::refreshStatus);
         runOptional(this::refreshNotificationButton);
+        if (!isTransparentConfirm()) {
+            // Citofono: anche se l'app era rimasta aperta in
+            // background, a ogni ritorno in primo piano il token
+            // FCM viene richiesto e registrato di nuovo.
+            DoorbellPush.setStatusListener(
+                    this::refreshDoorbellStatus);
+            runOptional(this::refreshDoorbellStatus);
+            runOptional(() -> DoorbellPush
+                    .registerTokenIfPaired(this));
+        }
         // Apertura, ritorno in primo piano o deep link: controlla subito
         // e, se c'è una richiesta, apri la conferma da sola.
         fetchPending(true, true);
@@ -291,6 +337,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (!isTransparentConfirm()) {
+            DoorbellPush.setStatusListener(null);
+        }
         resumed = false;
         main.removeCallbacks(pollRunnable);
         super.onPause();
@@ -611,6 +660,33 @@ public class MainActivity extends Activity {
         widgetCard.addView(refreshWidgets);
         root.addView(widgetCard);
 
+        // --- Citofono: stato push FCM sempre visibile, niente
+        // errori silenziosi (versione, Firebase, token, esito).
+        LinearLayout doorbellCard = card();
+        doorbellCard.addView(sectionLabel("Citofono"));
+        doorbellStatus = text("", 15, MUTED, false);
+        LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        dbLp.setMargins(0, dp(10), 0, 0);
+        doorbellStatus.setLayoutParams(dbLp);
+        doorbellCard.addView(doorbellStatus);
+        doorbellRegisterButton = primaryButton(
+                "Registra / Riprova token citofono");
+        doorbellRegisterButton.setOnClickListener(v -> {
+            DoorbellPush.setStatusListener(
+                    this::refreshDoorbellStatus);
+            DoorbellPush.registerTokenIfPaired(this);
+            refreshDoorbellStatus();
+        });
+        doorbellCard.addView(doorbellRegisterButton);
+        doorbellNotificationButton = ghostButton(
+                "Attiva notifiche citofono", TEXT);
+        doorbellNotificationButton.setOnClickListener(
+                v -> requestNotificationPermission());
+        doorbellCard.addView(doorbellNotificationButton);
+        root.addView(doorbellCard);
+
         // --- Aggiornamenti
         LinearLayout updateCard = card();
         updateCard.addView(sectionLabel("Aggiornamenti"));
@@ -682,6 +758,7 @@ public class MainActivity extends Activity {
             // Prefs azzerate: anche i widget devono dire "non abbinato".
             Widgets.updateAllViews(this);
             refreshWidgetSection();
+            refreshDoorbellStatus();
             showChallenge(null);
             setPairingExpanded(true);
             toast("Dispositivo scollegato. Revoca anche in Home Assistant.");

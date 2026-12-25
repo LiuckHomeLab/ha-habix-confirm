@@ -7,7 +7,7 @@ cancelletto sempre visibile** con esito `Invio…` → `Aperto ✓`
 oppure `Non confermata, riprova`, fallback `Riprova live` /
 `Apri HA`.
 
-Stato: Habix Home 0.5.1 con FCM SDK incluso, codice allineato al backend
+Stato: Habix Home 0.5.2 con FCM SDK incluso, codice allineato al backend
 `doorbell.py`; APK senza `google-services.json` non riceve push. La push FCM si attiva solo con
 `google-services.json` reale (sotto).
 
@@ -18,9 +18,17 @@ Contratto completo e fonte di verità: [doorbell-api.md](doorbell-api.md)
 `/api/habix_confirm/phone/doorbell`, Bearer del telefono abbinato.
 Come l'app lo usa:
 
-- `POST /fcm/register` `{fcm_token, platform, app_version}` —
-  all'apertura app, dopo l'abbinamento, al boot e a ogni rotazione
-  token (una volta per token+istanza HA).
+- `POST /fcm/register` `{fcm_token, platform, app_version}` — a
+  ogni apertura app e ritorno in primo piano, dopo l'abbinamento,
+  al boot, a ogni rotazione token e dal pulsante Registra /
+  Riprova nella scheda Citofono. Sempre, senza scorciatoia "gia'
+  registrato": se il backend perde il token, la prossima apertura
+  lo rimette. Esito sempre visibile nella scheda Citofono
+  (versione app, Firebase in build, token, permesso notifiche,
+  ultimo tentativo/esito): nessun errore silenzioso. (Bug 0.5.1:
+  listener aggiunto via reflection sulla classe runtime di Task,
+  package-private, IllegalAccessException ingoiata: token mai
+  richiesto, `targets=0`.)
 - `GET /session` — poll ogni 5 s: titolo dal `name` sessione,
   scadenza da `expires_at` (epoch), indicatori da
   `snapshot_available` / `camera_available` / `lock_available`.
@@ -102,10 +110,14 @@ suo, app Android package `it.habix.confirm`). Per inviare le push
 il backend avrà bisogno anche delle credenziali server FCM
 (service account) lato Home Assistant: fuori da questo repo.
 
-Registrazione token: all'apertura app, dopo l'abbinamento, al
-boot e a ogni rotazione token, l'app invia `POST /fcm/register`
-(una volta per token+istanza HA; riprova alla prossima apertura
-se il backend non risponde).
+Registrazione token: a ogni apertura/ritorno in primo piano,
+dopo l'abbinamento, al boot e a ogni rotazione token, l'app
+chiede un token fresco a Firebase (listener successo/fallimento/
+annullamento via reflection sulla classe pubblica `Task`) e
+invia `POST /fcm/register`, sempre. Il merge manifest scarta il
+servizio FCM base della libreria: resta solo il nostro
+`DoorbellFirebaseMessagingService`, cosi' `onNewToken` e messaggi
+non sono ambigui.
 
 ### Limiti dichiarati
 

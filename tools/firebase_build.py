@@ -389,6 +389,16 @@ def merge_manifest(main_path: Path, fragment_path: Path,
             key = component_key(node)
             if key in existing_components:
                 continue
+            # Il servizio FCM base della libreria dichiara lo
+            # stesso intent-filter MESSAGING_EVENT del nostro
+            # DoorbellFirebaseMessagingService (sottoclasse):
+            # lasciarli entrambi rende ambiguo a chi Android/FCM
+            # consegna onNewToken e messaggi. La sottoclasse
+            # eredita tutto: il base si scarta.
+            if key == ("service",
+                       "com.google.firebase.messaging."
+                       "FirebaseMessagingService"):
+                continue
             existing_components.add(key)
             application.append(clean_node(node, app_id))
 

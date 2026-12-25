@@ -4,9 +4,15 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Ingresso push citofono e registrazione token FCM.
@@ -16,19 +22,51 @@ import java.util.Map;
  * SDK (build attuale intatta). Quando la build include Firebase
  * Messaging (google-services.json presente, vedi build-apk.sh e
  * docs/citofono-android.md), il servizio in app/src/fcm inoltra
- * qui messaggi e token; il recupero del token iniziale avviene
- * per riflessione, cosi' questo file resta compilabile sempre.
+ * qui messaggi e token; il recupero del token avviene per
+ * riflessione, cosi' questo file resta compilabile sempre.
+ *
+ * Registrazione (app 0.5.2): a OGNI apertura/ritorno in primo
+ * piano, dopo l'abbinamento, al boot e a ogni rotazione token
+ * l'app chiede un token fresco a Firebase e lo registra in Home
+ * Assistant, senza scorciatoie "gia' registrato": se il backend
+ * perde il token (reinstallazione, pulizia, prune) la prossima
+ * apertura lo rimette. Nessun errore silenzioso: ogni esito
+ * finisce nelle prefs di stato e nella scheda Citofono dell'app
+ * (versione, Firebase presente, token, ultimo tentativo/esito).
+ *
+ * Bug 0.5.1 corretto qui: il listener veniva aggiunto con
+ * task.getClass().getMethod(...), ma l'implementazione di Task
+ * (com.google.android.gms.tasks.zzw) e' package-private, quindi
+ * invoke() lanciava IllegalAccessException e il token non veniva
+ * mai chiesto davvero; l'eccezione era ingoiata in silenzio.
+ * Ora i metodi si prendono dalla classe pubblica Task e ci sono
+ * listener di successo, fallimento e annullamento.
  *
  * Senza Firebase non arriva nessuna push: restano deep link
- * habixconfirm://doorbell/{session_id} e apertura manuale.
+ * habixconfirm://doorbell/{session_id} e apertura manuale, e la
+ * scheda Citofono lo dichiara.
  */
 final class DoorbellPush {
 
     static final String PREF_FCM_TOKEN = "doorbell_fcm_token";
     private static final String PREF_REGISTERED =
             "doorbell_fcm_registered_for";
+    private static final String PREF_STATUS = "doorbell_fcm_status";
+    private static final String PREF_STATUS_OK =
+            "doorbell_fcm_status_ok";
+    private static final String PREF_STATUS_AT =
+            "doorbell_fcm_status_at";
+
+    private static final AtomicBoolean IN_FLIGHT =
+            new AtomicBoolean(false);
+    private static volatile Runnable statusListener;
 
     private DoorbellPush() {
+    }
+
+    /** UI in primo piano: richiamata a ogni cambio di stato. */
+    static void setStatusListener(Runnable listener) {
+        statusListener = listener;
     }
 
     /**
@@ -68,93 +106,329 @@ final class DoorbellPush {
     /** Nuovo token FCM (primo o ruotato): cache + registrazione. */
     static void onNewToken(Context ctx, String token) {
         if (token == null || token.isEmpty()) {
+            setStatus(ctx, false,
+                    "Firebase ha consegnato un token vuoto.");
             return;
         }
         HabixApi.prefs(ctx).edit()
                 .putString(PREF_FCM_TOKEN, token).apply();
-        registerCachedToken(ctx);
+        registerTokenWithHa(ctx.getApplicationContext(), token,
+                "Token nuovo da Firebase");
     }
 
     /**
-     * Da chiamare all'apertura app, dopo l'abbinamento e al boot:
-     * se c'e' un token in cache lo registra in Home Assistant
-     * (una volta per token+istanza), altrimenti prova a chiederlo
-     * a Firebase se l'SDK e' presente in questa build.
+     * Apertura app, ritorno in primo piano, dopo l'abbinamento,
+     * boot e pulsante Registra/Riprova: chiede SEMPRE un token
+     * fresco a Firebase e lo registra in Home Assistant. Se
+     * Firebase non risponde ma c'e' un token in cache, prova a
+     * registrare quello e dichiara entrambi gli esiti.
      */
     static void registerTokenIfPaired(Context ctx) {
-        if (!HabixApi.isPaired(ctx)) {
-            return;
-        }
-        String cached = HabixApi.prefs(ctx)
-                .getString(PREF_FCM_TOKEN, null);
-        if (cached != null && !cached.isEmpty()) {
-            registerCachedToken(ctx);
-        } else {
-            fetchTokenViaReflection(ctx.getApplicationContext());
-        }
-    }
-
-    private static void registerCachedToken(Context ctx) {
         final Context app = ctx.getApplicationContext();
         if (!HabixApi.isPaired(app)) {
+            setStatus(app, false, "Telefono non abbinato: abbinalo "
+                    + "qui sotto, poi tocca Registra / Riprova.");
             return;
         }
-        SharedPreferences prefs = HabixApi.prefs(app);
-        final String token = prefs.getString(PREF_FCM_TOKEN, null);
-        if (token == null || token.isEmpty()) {
+        if (!IN_FLIGHT.compareAndSet(false, true)) {
+            // Una registrazione e' gia' in corso (apertura +
+            // ritorno in primo piano ravvicinati): il suo esito
+            // aggiornera' la scheda.
             return;
         }
-        final String registeredFor =
-                HabixApi.baseUrl(app) + "|" + token;
-        if (registeredFor.equals(prefs.getString(PREF_REGISTERED,
-                null))) {
+        setStatus(app, false, "Registrazione token FCM in corso…");
+        fetchTokenViaReflection(app, new TokenCallback() {
+            @Override
+            public void onToken(String token) {
+                HabixApi.prefs(app).edit()
+                        .putString(PREF_FCM_TOKEN, token).apply();
+                registerTokenWithHa(app, token,
+                        "Token ottenuto da Firebase");
+            }
+
+            @Override
+            public void onError(String error) {
+                String cached = HabixApi.prefs(app)
+                        .getString(PREF_FCM_TOKEN, null);
+                if (cached != null && !cached.isEmpty()) {
+                    registerTokenWithHa(app, cached, error
+                            + " Provo col token in cache");
+                } else {
+                    IN_FLIGHT.set(false);
+                    setStatus(app, false, error);
+                }
+            }
+        });
+    }
+
+    /** POST del token in HA, sempre (niente "gia' registrato"). */
+    private static void registerTokenWithHa(final Context app,
+            final String token, final String prefix) {
+        if (!HabixApi.isPaired(app)) {
+            IN_FLIGHT.set(false);
+            setStatus(app, false, prefix
+                    + ", ma il telefono non e' abbinato.");
             return;
         }
         new Thread(() -> {
             try {
                 HabixApi.doorbellRegisterFcmToken(app, token);
-                HabixApi.prefs(app).edit()
-                        .putString(PREF_REGISTERED, registeredFor)
-                        .apply();
-            } catch (Exception ignored) {
-                // Backend citofono assente o rete giu': si riprova
-                // alla prossima apertura app/boot, senza disturbare.
+                HabixApi.prefs(app).edit().putString(
+                        PREF_REGISTERED,
+                        HabixApi.baseUrl(app) + "|" + token).apply();
+                setStatus(app, true, "Token FCM registrato in Home "
+                        + "Assistant ✓ (…" + suffix(token) + ")");
+            } catch (Exception e) {
+                setStatus(app, false, prefix + ", ma Home Assistant "
+                        + "non ha accettato la registrazione: "
+                        + describe(e) + ". Tocca Registra / Riprova.");
+            } finally {
+                IN_FLIGHT.set(false);
             }
         }).start();
     }
 
+    private interface TokenCallback {
+        void onToken(String token);
+        void onError(String error);
+    }
+
     /**
-     * FirebaseMessaging.getInstance().getToken() per riflessione.
-     * Classe assente (build senza Firebase) = nessun effetto.
+     * FirebaseMessaging.getInstance().getToken() per riflessione,
+     * con listener di successo/fallimento/annullamento presi
+     * dalla classe pubblica Task (l'implementazione zzw e'
+     * package-private: da li' invoke() e' vietato, era il bug
+     * della 0.5.1). Classe assente = build senza Firebase,
+     * dichiarato, mai silenzioso.
      */
-    private static void fetchTokenViaReflection(final Context ctx) {
+    private static void fetchTokenViaReflection(final Context ctx,
+            final TokenCallback callback) {
+        final AtomicBoolean answered = new AtomicBoolean(false);
         try {
+            ensureFirebaseInitialized(ctx);
             Class<?> messaging = Class.forName(
                     "com.google.firebase.messaging.FirebaseMessaging");
             Object instance = messaging.getMethod("getInstance")
                     .invoke(null);
+            // Auto-init esplicito: token generato anche se in
+            // passato era stato spento da qualche impostazione.
+            try {
+                messaging.getMethod("setAutoInitEnabled",
+                        boolean.class).invoke(instance, true);
+            } catch (Throwable ignored) {
+                // Solo rafforzativo: getToken resta la prova vera.
+            }
             Object task = messaging.getMethod("getToken")
                     .invoke(instance);
-            Class<?> listener = Class.forName(
-                    "com.google.android.gms.tasks.OnSuccessListener");
-            InvocationHandler handler = (proxy, method, args) -> {
-                if ("onSuccess".equals(method.getName())
-                        && args != null && args.length == 1
-                        && args[0] instanceof String) {
-                    onNewToken(ctx, (String) args[0]);
-                }
-                return null;
-            };
-            Object proxy = Proxy.newProxyInstance(
-                    listener.getClassLoader(),
-                    new Class<?>[]{listener}, handler);
-            Method add = task.getClass()
-                    .getMethod("addOnSuccessListener", listener);
-            add.invoke(task, proxy);
-        } catch (Throwable ignored) {
-            // SDK assente o non inizializzato: niente push, il
-            // resto dell'app non ne risente.
+            Class<?> taskClass = Class.forName(
+                    "com.google.android.gms.tasks.Task");
+            addListener(taskClass, task,
+                    "com.google.android.gms.tasks.OnSuccessListener",
+                    "addOnSuccessListener", (proxy, method, args) -> {
+                        if ("onSuccess".equals(method.getName())
+                                && args != null && args.length == 1
+                                && answered.compareAndSet(
+                                        false, true)) {
+                            Object value = args[0];
+                            if (value instanceof String
+                                    && !((String) value).isEmpty()) {
+                                callback.onToken((String) value);
+                            } else {
+                                callback.onError("Firebase ha "
+                                        + "restituito un token vuoto.");
+                            }
+                        }
+                        return null;
+                    });
+            addListener(taskClass, task,
+                    "com.google.android.gms.tasks.OnFailureListener",
+                    "addOnFailureListener", (proxy, method, args) -> {
+                        if ("onFailure".equals(method.getName())
+                                && answered.compareAndSet(
+                                        false, true)) {
+                            Object value = args != null
+                                    && args.length == 1
+                                    ? args[0] : null;
+                            callback.onError("Firebase non ha dato "
+                                    + "il token: " + describe(
+                                            value instanceof Throwable
+                                                    ? (Throwable) value
+                                                    : null) + ".");
+                        }
+                        return null;
+                    });
+            addListener(taskClass, task,
+                    "com.google.android.gms.tasks.OnCanceledListener",
+                    "addOnCanceledListener", (proxy, method, args) -> {
+                        if ("onCanceled".equals(method.getName())
+                                && answered.compareAndSet(
+                                        false, true)) {
+                            callback.onError("Richiesta token a "
+                                    + "Firebase annullata.");
+                        }
+                        return null;
+                    });
+        } catch (ClassNotFoundException e) {
+            if (answered.compareAndSet(false, true)) {
+                callback.onError("Questa build di Habix Home non "
+                        + "include Firebase: aggiorna l'app "
+                        + "(serve la build con FCM) per ricevere "
+                        + "le chiamate citofono.");
+            }
+        } catch (Throwable e) {
+            if (answered.compareAndSet(false, true)) {
+                callback.onError("Errore chiedendo il token a "
+                        + "Firebase: " + describe(unwrap(e)) + ".");
+            }
         }
+    }
+
+    private static void addListener(Class<?> taskClass, Object task,
+            String listenerName, String adderName,
+            InvocationHandler handler) throws Exception {
+        Class<?> listener = Class.forName(listenerName);
+        Object proxy = Proxy.newProxyInstance(
+                listener.getClassLoader(),
+                new Class<?>[]{listener}, handler);
+        Method add = taskClass.getMethod(adderName, listener);
+        add.invoke(task, proxy);
+    }
+
+    /**
+     * FirebaseInitProvider dovrebbe aver gia' inizializzato
+     * Firebase; se per qualche motivo non l'ha fatto (provider
+     * rimosso dal merge, risorse assenti) prova esplicitamente e
+     * lascia che l'errore vero emerga da getInstance/getToken.
+     */
+    private static void ensureFirebaseInitialized(Context ctx) {
+        try {
+            Class<?> firebaseApp = Class.forName(
+                    "com.google.firebase.FirebaseApp");
+            Object apps = firebaseApp
+                    .getMethod("getApps", Context.class)
+                    .invoke(null, ctx);
+            if (apps instanceof List && ((List<?>) apps).isEmpty()) {
+                firebaseApp.getMethod("initializeApp", Context.class)
+                        .invoke(null, ctx);
+            }
+        } catch (Throwable ignored) {
+            // getInstance() sotto dara' l'errore vero da mostrare.
+        }
+    }
+
+    // -------------------------------------------------- diagnostica
+
+    /** True se questa build include l'SDK Firebase Messaging. */
+    static boolean firebasePresent() {
+        try {
+            Class.forName(
+                    "com.google.firebase.messaging.FirebaseMessaging");
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    static boolean registrationInFlight() {
+        return IN_FLIGHT.get();
+    }
+
+    /**
+     * Righe di stato per la scheda Citofono: tutto cio' che serve
+     * per capire perche' targets puo' essere 0, senza logcat.
+     */
+    static String diagnosticText(Context ctx, String appVersion,
+            boolean notificationsGranted) {
+        SharedPreferences prefs = HabixApi.prefs(ctx);
+        String token = prefs.getString(PREF_FCM_TOKEN, null);
+        boolean hasToken = token != null && !token.isEmpty();
+        String registeredFor = prefs.getString(PREF_REGISTERED, null);
+        boolean registeredCurrent = hasToken && registeredFor != null
+                && registeredFor.equals(
+                        HabixApi.baseUrl(ctx) + "|" + token);
+        StringBuilder sb = new StringBuilder();
+        sb.append("Versione app: ").append(appVersion).append('\n');
+        sb.append("Telefono abbinato: ")
+                .append(HabixApi.isPaired(ctx) ? "sì" : "no")
+                .append('\n');
+        sb.append("Firebase in questa build: ")
+                .append(firebasePresent()
+                        ? "sì" : "NO (aggiorna l'app)")
+                .append('\n');
+        sb.append("Token FCM sul telefono: ")
+                .append(hasToken
+                        ? "sì (…" + suffix(token) + ")" : "no")
+                .append('\n');
+        sb.append("Ultima registrazione riuscita per questo token: ")
+                .append(registeredCurrent ? "sì" : "no").append('\n');
+        sb.append("Permesso notifiche: ")
+                .append(notificationsGranted
+                        ? "concesso" : "NON concesso")
+                .append('\n');
+        String status = prefs.getString(PREF_STATUS, null);
+        long at = prefs.getLong(PREF_STATUS_AT, 0);
+        sb.append("Ultimo esito: ");
+        if (status == null || status.isEmpty()) {
+            sb.append("nessun tentativo registrato");
+        } else {
+            sb.append(status);
+            if (at > 0) {
+                sb.append(" (").append(new SimpleDateFormat(
+                        "dd/MM HH:mm:ss", Locale.ITALY)
+                        .format(new Date(at))).append(')');
+            }
+        }
+        return sb.toString();
+    }
+
+    static boolean lastStatusOk(Context ctx) {
+        return HabixApi.prefs(ctx).getBoolean(PREF_STATUS_OK, false);
+    }
+
+    private static void setStatus(Context ctx, boolean ok,
+            String message) {
+        try {
+            HabixApi.prefs(ctx).edit()
+                    .putString(PREF_STATUS, message)
+                    .putBoolean(PREF_STATUS_OK, ok)
+                    .putLong(PREF_STATUS_AT,
+                            System.currentTimeMillis())
+                    .apply();
+        } catch (Throwable ignored) {
+            // Lo stato e' diagnostica: mai far cadere il flusso.
+        }
+        Runnable listener = statusListener;
+        if (listener != null) {
+            try {
+                listener.run();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String suffix(String token) {
+        return token.length() <= 4
+                ? token : token.substring(token.length() - 4);
+    }
+
+    private static Throwable unwrap(Throwable e) {
+        if (e instanceof InvocationTargetException
+                && ((InvocationTargetException) e)
+                        .getTargetException() != null) {
+            return ((InvocationTargetException) e)
+                    .getTargetException();
+        }
+        return e;
+    }
+
+    private static String describe(Throwable e) {
+        if (e == null) {
+            return "errore sconosciuto";
+        }
+        String message = e.getMessage();
+        String name = e.getClass().getSimpleName();
+        return message == null || message.isEmpty()
+                ? name : name + ": " + message;
     }
 
     private static String firstNonEmpty(String... values) {
