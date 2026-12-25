@@ -1,4 +1,4 @@
-"""Contratto client WebRTC citofono (app 0.5.8).
+"""Contratto client WebRTC citofono (app 0.5.9).
 
 Regressioni dal test reale BTicino: video fermo su connessione.
 1. L'app attendeva la raccolta ICE completa prima dell'offer e il
@@ -87,3 +87,17 @@ def test_stale_negotiation_cannot_kill_current():
     assert "webrtc_session_superseded" in BACKEND
     assert "_purge_webrtc_tombstones" in BACKEND
     assert 'reason="superseded"' in BACKEND
+
+
+def test_video_live_chip_only_on_real_frame():
+    # Screenshot 25/12: chip "Video live" verde con diagnostica
+    # "attendo frame" e icona play gigante al posto dello snapshot.
+    assert '"frame".equals(type)' in ACTIVITY
+    assert "requestVideoFrameCallback" in ACTIVITY
+    assert "totalVideoFrames" in ACTIVITY
+    assert "ev('frame'" in ACTIVITY
+    # Track/connessione non accendono piu' il live da soli.
+    assert ACTIVITY.count("onLiveConnected();") == 1
+    assert "Video: attendo frame" in ACTIVITY
+    assert "overlay-play-button" in ACTIVITY
+    assert "media-controls" in ACTIVITY

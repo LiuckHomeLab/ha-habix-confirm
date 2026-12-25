@@ -1,7 +1,7 @@
 {
-  "apk_url": "https://raw.githubusercontent.com/LiuckHomeLab/ha-habix-confirm/main/habix-confirm-0.5.8.apk",
-  "notes": "Fix sessione video Habix Citofono: toccando Rispondi durante la prima negoziazione, le due sessioni si chiudevano a vicenda (Sessione video non trovata). Ora la negoziazione sostituita viene ignorata e Rispondi avvia il microfono in ordine. Richiede Habix Confirm 0.2.4 in Home Assistant. Installabile sopra la versione attuale senza perdere abbinamento e widget: non disinstallare.",
-  "sha256": "e063d076136c0128c28965ea78b38b3c475e9041bf8de94a2584ea6383f35744",
-  "version_code": 29,
-  "version_name": "0.5.8"
+  "apk_url": "https://raw.githubusercontent.com/LiuckHomeLab/ha-habix-confirm/main/habix-confirm-0.5.9.apk",
+  "notes": "Fix video Habix Citofono: candidati ICE compatibili con BTicino (answer arrivava ma frame no) e chip Video live solo a frame reale, snapshot visibile fino al live senza icona play gigante. Richiede Habix Confirm 0.2.5 in Home Assistant. Installabile sopra la versione attuale senza perdere abbinamento e widget: non disinstallare.",
+  "sha256": "c244ffe7ae833c1687eddd967c73489a1e23eef1532fbab0845bcaa19dc15ca2",
+  "version_code": 30,
+  "version_name": "0.5.9"
 }

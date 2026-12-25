@@ -1194,9 +1194,19 @@ public class DoorbellActivity extends Activity {
                     setChip(chipVideo, "Video: connessione…",
                             Ui.WARN);
                 }
+            } else if ("frame".equals(type)) {
+                // Solo un frame realmente presentato accende il chip
+                // live e toglie lo snapshot: track/answer/ICE connesso
+                // non bastano (BTicino puo' non mandare frame).
+                onLiveConnected();
             } else if ("track".equals(type)) {
                 if ("video".equals(data.optString("kind", ""))) {
-                    onLiveConnected();
+                    setLiveDiagnostic("Video: track ricevuta, "
+                            + "attendo frame");
+                    if (!liveConnected) {
+                        setChip(chipVideo,
+                                "Video: attendo frame…", Ui.WARN);
+                    }
                 } else if ("audio".equals(
                         data.optString("kind", "")) && !micActive) {
                     setChip(chipAudio, "Audio visitatore",
@@ -1205,7 +1215,12 @@ public class DoorbellActivity extends Activity {
             } else if ("pc".equals(type)) {
                 String state = data.optString("state", "");
                 if ("connected".equals(state)) {
-                    onLiveConnected();
+                    setLiveDiagnostic("Video: connessione pronta, "
+                            + "attendo frame");
+                    if (!liveConnected) {
+                        setChip(chipVideo,
+                                "Video: attendo frame…", Ui.WARN);
+                    }
                 } else if ("failed".equals(state)
                         || "disconnected".equals(state)) {
                     onLiveFailed("connessione video interrotta");
@@ -1329,7 +1344,13 @@ public class DoorbellActivity extends Activity {
                 + "<style>html,body{margin:0;padding:0;background:#000;"
                 + "height:100%;overflow:hidden}"
                 + "video{width:100%;height:100%;object-fit:cover;"
-                + "background:#000}</style></head><body>"
+                + "background:#000}"
+                + "video::-webkit-media-controls," 
+                + "video::-webkit-media-controls-enclosure,"
+                + "video::-webkit-media-controls-overlay-play-button,"
+                + "video::-webkit-media-controls-play-button"
+                + "{display:none!important;-webkit-appearance:none}"
+                + "</style></head><body>"
                 + "<video id='v' autoplay playsinline></video>"
                 + "<script>"
                 + "var SESSION=" + JSONObject.quote(id) + ";"
@@ -1413,8 +1434,11 @@ public class DoorbellActivity extends Activity {
             + "  diag('config ICE',ice.length+' server ('+schemes.join(',')+')',state);"
             + "  var peer=new RTCPeerConnection({iceServers:ice,iceTransportPolicy:conf.iceTransportPolicy||'all'});state.peer=peer;"
             + "  var video=document.getElementById('v');"
-            + "  video.onloadedmetadata=function(){if(stale())return;diag('frame video',video.videoWidth+'x'+video.videoHeight,state);ev('track',{kind:'video'});};"
-            + "  video.onplaying=function(){if(stale())return;diag('video in riproduzione','',state);ev('track',{kind:'video'});};"
+            + "  var frameSent=false;"
+            + "  function frameReady(how){if(stale()||frameSent)return;if(!video.videoWidth||!video.videoHeight)return;frameSent=true;diag('frame video',video.videoWidth+'x'+video.videoHeight+' ('+how+')',state);ev('frame',{kind:'video',width:video.videoWidth,height:video.videoHeight});}"
+            + "  function watchFrame(){if(stale()||frameSent)return;var q=video.getVideoPlaybackQuality?video.getVideoPlaybackQuality():null;if(q&&q.totalVideoFrames>0){frameReady('totalVideoFrames='+q.totalVideoFrames);return;}if(video.requestVideoFrameCallback&&!state.frameWatchArmed){state.frameWatchArmed=true;video.requestVideoFrameCallback(function(){frameReady('requestVideoFrameCallback');});}if(!video.paused&&video.readyState>=2&&video.currentTime>0&&video.videoWidth>0){frameReady('playing');return;}setTimeout(watchFrame,250);}"
+            + "  video.onloadedmetadata=function(){if(stale())return;diag('metadata video',video.videoWidth+'x'+video.videoHeight+', attendo frame',state);watchFrame();};"
+            + "  video.onplaying=function(){if(stale())return;diag('video in riproduzione','attendo frame',state);watchFrame();};"
             + "  peer.ontrack=function(e){"
             + "    if(stale())return;"
             + "    diag('track ricevuta',e.track.kind,state);"

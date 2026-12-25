@@ -1823,6 +1823,7 @@ _CAMEL_KEYS = {
     "data_channel": "dataChannel",
     "sdp_mid": "sdpMid",
     "sdp_mline_index": "sdpMLineIndex",
+    "sdp_m_line_index": "sdpMLineIndex",
     "username": "username",
     "credential": "credential",
     "urls": "urls",
@@ -1893,7 +1894,8 @@ def _parse_candidate(candidate: Any) -> dict[str, Any]:
             400, "Candidato ICE non valido.", "webrtc_candidate_invalid")
     sdp_mid = candidate.get("sdpMid", candidate.get("sdp_mid"))
     sdp_index = candidate.get(
-        "sdpMLineIndex", candidate.get("sdp_mline_index"))
+        "sdpMLineIndex", candidate.get(
+            "sdp_m_line_index", candidate.get("sdp_mline_index")))
     if sdp_mid is not None and not isinstance(sdp_mid, str):
         raise DoorbellError(
             400, "Candidato ICE non valido.", "webrtc_candidate_invalid")
@@ -1905,21 +1907,60 @@ def _parse_candidate(candidate: Any) -> dict[str, Any]:
 
 
 class _IceCandidate:
-    """Fallback se webrtc_models non è importabile (fuori HA)."""
+    """Fallback compatibile con HA/BTicino se webrtc_models manca.
+
+    Il campo canonico Home Assistant e' ``sdp_m_line_index``:
+    BTicino lo legge in ``_flush_pending_candidates`` quando
+    inoltra i candidati locali arrivati prima dell'answer.
+    ``sdp_mline_index`` resta alias per i vecchi consumatori.
+    """
 
     def __init__(self, candidate: str, sdp_mid: Any,
-                 sdp_mline_index: Any) -> None:
+                 sdp_m_line_index: Any = None,
+                 sdp_mline_index: Any = None) -> None:
         self.candidate = candidate
         self.sdp_mid = sdp_mid
-        self.sdp_mline_index = sdp_mline_index
+        self._sdp_m_line_index = (
+            sdp_mline_index if sdp_m_line_index is None
+            else sdp_m_line_index)
+
+    @property
+    def sdp_m_line_index(self) -> Any:
+        return self._sdp_m_line_index
+
+    @sdp_m_line_index.setter
+    def sdp_m_line_index(self, value: Any) -> None:
+        self._sdp_m_line_index = value
+
+    @property
+    def sdp_mline_index(self) -> Any:
+        return self._sdp_m_line_index
+
+    @sdp_mline_index.setter
+    def sdp_mline_index(self, value: Any) -> None:
+        self._sdp_m_line_index = value
 
 
 def _make_ice_candidate(parsed: dict[str, Any]) -> Any:
     try:
         from webrtc_models import RTCIceCandidateInit
+    except Exception:  # noqa: BLE001 - fuori HA
+        return _IceCandidate(
+            parsed["candidate"], parsed["sdp_mid"],
+            sdp_m_line_index=parsed["sdp_mline_index"])
+    # Nome canonico HA/BTicino. Passare sdp_mline_index faceva
+    # fallire il costruttore e ricadere nel fallback incompatibile.
+    try:
+        return RTCIceCandidateInit(
+            candidate=parsed["candidate"], sdp_mid=parsed["sdp_mid"],
+            sdp_m_line_index=parsed["sdp_mline_index"])
+    except TypeError:
+        pass
+    try:
         return RTCIceCandidateInit(
             candidate=parsed["candidate"], sdp_mid=parsed["sdp_mid"],
             sdp_mline_index=parsed["sdp_mline_index"])
-    except Exception:  # noqa: BLE001 - fuori HA / API cambiata
-        return _IceCandidate(parsed["candidate"], parsed["sdp_mid"],
-                             parsed["sdp_mline_index"])
+    except Exception:  # noqa: BLE001 - API cambiata: fallback completo
+        return _IceCandidate(
+            parsed["candidate"], parsed["sdp_mid"],
+            sdp_m_line_index=parsed["sdp_mline_index"])

@@ -98,6 +98,8 @@ class FakeCamera:
     def __init__(self):
         self.snapshot_calls = 0
         self.candidates = []
+        self.pending_candidates = []
+        self.answered = False
         self.closed = []
 
     async def async_camera_image(self):
@@ -123,6 +125,8 @@ class FakeCamera:
                 self, offer_sdp, session_id, send_message)
             return
         assert "v=0" in offer_sdp
+        self.answered = True
+        self._flush_pending_candidates(session_id)
         send_message(types.SimpleNamespace(answer="v=0 answer-sdp"))
         candidate = types.SimpleNamespace(
             candidate="candidate:1 1 udp 1 192.0.2.1 5000 typ host",
@@ -138,7 +142,18 @@ class FakeCamera:
         if callable(provider_method):
             await provider_method(self, session_id, candidate)
             return
+        if not self.answered:
+            self.pending_candidates.append((session_id, candidate))
+            return
         self.candidates.append((session_id, candidate))
+
+    def _flush_pending_candidates(self, session_id):
+        # Come BTicino: al momento dell'answer legge il campo
+        # canonico HA sdp_m_line_index dei candidati in attesa.
+        pending, self.pending_candidates = self.pending_candidates, []
+        for pending_session, candidate in pending:
+            assert candidate.sdp_m_line_index is not None
+            self.candidates.append((pending_session, candidate))
 
     def close_webrtc_session(self, session_id):
         provider = getattr(self, "webrtc_provider", None)
@@ -246,6 +261,43 @@ async def expect_error(coro, status, code):
 
 
 async def main():
+    # --- Regressione BTicino pending candidates (25/12): answer
+    # arrivava ma _flush_pending_candidates leggeva
+    # candidate.sdp_m_line_index e il nostro fallback esponeva solo
+    # sdp_mline_index -> AttributeError, ICE locali mai inoltrati.
+    import dataclasses
+    @dataclasses.dataclass
+    class CanonicalCandidate:
+        candidate: str
+        sdp_mid: str
+        sdp_m_line_index: int
+    fake_models = types.ModuleType("webrtc_models")
+    fake_models.RTCIceCandidateInit = CanonicalCandidate
+    sys.modules["webrtc_models"] = fake_models
+    try:
+        canonical = db._make_ice_candidate({
+            "candidate": "candidate:9 1 udp 1 192.0.2.9 5009 typ host",
+            "sdp_mid": "1", "sdp_mline_index": 1})
+    finally:
+        del sys.modules["webrtc_models"]
+    assert isinstance(canonical, CanonicalCandidate)
+    assert canonical.sdp_m_line_index == 1
+    fallback = db._IceCandidate("candidate:x", "0", sdp_mline_index=0)
+    assert fallback.sdp_m_line_index == 0
+    fallback.sdp_m_line_index = 2
+    assert fallback.sdp_mline_index == 2
+    pending_camera = FakeCamera()
+    pending_candidate = db._make_ice_candidate({
+        "candidate": "candidate:8 1 udp 1 192.0.2.8 5008 typ host",
+        "sdp_mid": "0", "sdp_mline_index": 0})
+    await pending_camera.async_on_webrtc_candidate(
+        "webrtc-pending", pending_candidate)
+    assert pending_camera.candidates == []
+    await pending_camera.async_handle_async_webrtc_offer(
+        "v=0 offer", "webrtc-pending", lambda message: None)
+    assert pending_camera.pending_candidates == []
+    assert pending_camera.candidates[0][1].sdp_m_line_index == 0
+
     # --- Opzioni: pulizia, segreto write-only, vista redatta.
     cleaned = db.clean_doorbell_options(options(
         doorbell_camera_entity="lock.sbagliata",
@@ -414,6 +466,7 @@ async def main():
          "sdpMid": "0", "sdpMLineIndex": 0})
     assert camera.candidates[0][1].candidate.startswith("candidate:2")
     assert camera.candidates[0][1].sdp_mline_index == 0
+    assert camera.candidates[0][1].sdp_m_line_index == 0
     assert manager.webrtc_close(webrtc_id, "dev-1", "user-anna")["closed"]
     assert camera.closed == [webrtc_id]
     assert manager.session_state("user-anna")["session"][
