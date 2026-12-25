@@ -115,6 +115,13 @@ class FakeCamera:
 
     async def async_handle_async_webrtc_offer(
             self, offer_sdp, session_id, send_message):
+        provider = getattr(self, "webrtc_provider", None)
+        provider_handler = getattr(
+            provider, "async_handle_async_webrtc_offer", None)
+        if callable(provider_handler):
+            await provider_handler(
+                self, offer_sdp, session_id, send_message)
+            return
         assert "v=0" in offer_sdp
         send_message(types.SimpleNamespace(answer="v=0 answer-sdp"))
         candidate = types.SimpleNamespace(
@@ -125,9 +132,21 @@ class FakeCamera:
         send_message(msg)
 
     async def async_on_webrtc_candidate(self, session_id, candidate):
+        provider = getattr(self, "webrtc_provider", None)
+        provider_method = getattr(
+            provider, "async_on_webrtc_candidate", None)
+        if callable(provider_method):
+            await provider_method(self, session_id, candidate)
+            return
         self.candidates.append((session_id, candidate))
 
     def close_webrtc_session(self, session_id):
+        provider = getattr(self, "webrtc_provider", None)
+        provider_close = getattr(
+            provider, "close_webrtc_session", None)
+        if callable(provider_close):
+            provider_close(session_id)
+            return
         self.closed.append(session_id)
 
 
@@ -465,7 +484,7 @@ async def main():
             "v=0 offer", wait_seconds=0.1),
         501, "webrtc_not_supported")
 
-    # --- Provider WebRTC (tipo go2rtc): dispatch provider-first.
+    # --- Provider WebRTC (tipo go2rtc): entity HA delega al provider.
     provider_calls = []
 
     class FakeProvider:

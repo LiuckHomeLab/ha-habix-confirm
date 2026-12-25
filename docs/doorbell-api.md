@@ -115,8 +115,10 @@ service_failed` (la sessione si chiude comunque).
 
 Signaling inoltrato alla camera HA con la stessa API interna del
 frontend (`camera/webrtc/get_client_config`, `offer`, `candidate`):
-provider registrato (es. go2rtc) prima, altrimenti metodo nativo
-della camera; messaggi in arrivo bufferizzati con `seq` per il
+handler dell'entita' camera come il websocket HA (l'entita' delega
+al provider registrato, es. go2rtc; le camere native come BTicino
+gestiscono offer mode per la vista live e answer mode sulla
+suonata reale); messaggi in arrivo bufferizzati con `seq` per il
 polling HTTP dell'app (che non ha una websocket HA). `POST /offer`
 restituisce **subito** `webrtc_session_id` con `state: pending`
 (come il websocket HA restituisce subito la sessione): l'app puo'
@@ -127,7 +129,18 @@ restava in connessione (fix backend 0.2.1 / app 0.5.4). Answer,
 candidati remoti ed errori arrivano da
 `messages?since=next_since`; offer/messages/candidate includono
 `diagnostics` senza SDP/candidati (handler, answer ricevuta,
-conteggi ICE locali/remoti, ultimo errore).
+conteggi ICE locali/remoti, ultimo errore, riepilogo offer:
+byte, m-line/direzioni/codec/conteggi candidati).
+
+Fix backend 0.2.2 / app 0.5.6 dal test reale BTicino (answer mai
+arrivata, handler terminato, 0 ICE remoti): una sola peer
+connection app con audio sendrecv silenzioso dall'inizio e
+microfono sostituito sulla stessa sessione con Rispondi (niente
+seconda offerta sull'unico peer slot), ordine m-line audio,
+video, data channel da config, codec preferiti Opus/H264,
+chiusura sessione anche pending, backend che chiude le vecchie
+sessioni dello stesso telefono e a fine chiamata senza
+cancellare l'handler in attesa ack, timeout app 25 s.
 
 Limiti: funziona solo se la camera supporta WebRTC nativo o un
 provider da stream RTSP; **niente transcodifica né fallback HLS**

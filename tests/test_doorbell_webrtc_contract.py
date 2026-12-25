@@ -1,4 +1,4 @@
-"""Contratto client WebRTC citofono (app 0.5.4).
+"""Contratto client WebRTC citofono (app 0.5.6).
 
 Regressioni dal test reale BTicino: video fermo su connessione.
 1. L'app attendeva la raccolta ICE completa prima dell'offer e il
@@ -31,7 +31,9 @@ def test_remote_ice_queued_until_answer_applied():
 
 def test_visible_diagnostics_and_timeout():
     assert "diagnosticView" in ACTIVITY
-    assert "timeout dopo 18 s" in ACTIVITY
+    assert "il citofono non ha risposto" in ACTIVITY
+    assert "25000" in ACTIVITY
+    assert "handler " not in ACTIVITY
     assert "answer ricevuta" in ACTIVITY
     assert "ICE locale inviato" in ACTIVITY
     assert "frame video" in ACTIVITY
@@ -41,3 +43,29 @@ def test_backend_offer_returns_session_immediately():
     assert "wait_seconds: float = 0.0" in BACKEND
     assert "asyncio.create_task" in BACKEND
     assert '"diagnostics": self._webrtc_diagnostics(entry)' in BACKEND
+
+
+def test_offer_matches_ha_frontend_shape():
+    # Audio prima del video, data channel da config, codec
+    # preferiti H264/Opus, niente seconda offerta per Rispondi.
+    assert ACTIVITY.index("addTransceiver('audio'") < ACTIVITY.index(
+        "addTransceiver('video'")
+    assert "createDataChannel(cfg.json.dataChannel)" in ACTIVITY
+    assert "['video/h264']" in ACTIVITY
+    assert "['audio/opus']" in ACTIVITY
+    assert "makeSilentTrack" in ACTIVITY
+    assert "audioSender.replaceTrack(micTrack)" in ACTIVITY
+    assert "connect(true)" not in ACTIVITY
+
+
+def test_pending_offer_closed_on_stop_and_timeout():
+    assert "pendingId=myId" in ACTIVITY
+    assert "var id=webrtcId||pendingId" in ACTIVITY
+    assert "encodeURIComponent(myId)+'/close'" in ACTIVITY
+
+
+def test_backend_supersedes_and_never_cancels_handler():
+    assert 'old.get("device_id") == device_id' in BACKEND
+    assert "task.cancel()" not in BACKEND
+    assert '"offer_summary": _offer_summary(offer_sdp)' in BACKEND
+    assert '"handler_kind": "entity"' in BACKEND

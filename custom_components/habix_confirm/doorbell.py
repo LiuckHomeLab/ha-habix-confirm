@@ -731,6 +731,9 @@ class DoorbellManager:
             "session_id": session["session_id"], "state": state,
             "ended_at": session["ended_at"], "end_reason": reason}
         self._cancel_expiry()
+        for webrtc_id, entry in list(self._webrtc.items()):
+            if entry.get("call_session_id") == session["session_id"]:
+                self._close_webrtc(webrtc_id)
         self._fire_event(EVENT_DOORBELL_ENDED, {
             "session_id": session["session_id"], "state": state,
             "reason": reason, "user_id": user_id})
@@ -1390,18 +1393,30 @@ class DoorbellManager:
                 501, "La camera citofono non supporta WebRTC in Home "
                 "Assistant (nessun provider): usa lo snapshot.",
                 "webrtc_not_supported")
-        # Provider registrato (es. go2rtc) prima dell'entità, come
-        # il websocket camera/webrtc/offer di HA; la firma provider
-        # riceve anche la camera. Fallback: metodo nativo entità
-        # (che in HA delega comunque al provider se presente).
+        # Come il websocket camera/webrtc/offer di HA: chiama
+        # sempre il metodo dell'entita'. Camera.async_handle...
+        # delega al provider registrato (go2rtc) quando presente e
+        # le camere native (BTicino) gestiscono offer/answer mode.
+        # Chiamare il provider in diretta salterebbe stato e
+        # capability dell'entita'. Provider solo se l'entita' non
+        # espone un handler proprio.
         provider = getattr(entity, "webrtc_provider", None)
         provider_handler = getattr(
             provider, "async_handle_async_webrtc_offer", None)
         handler = getattr(entity, "async_handle_async_webrtc_offer", None)
-        if not callable(provider_handler) and not callable(handler):
+        if self._webrtc_supported(entity) is False:
+            handler = None
+        if not callable(handler) and not callable(provider_handler):
             raise DoorbellError(
                 501, "La camera citofono non supporta WebRTC in Home "
                 "Assistant: usa lo snapshot.", "webrtc_not_supported")
+        # Un telefono, una sessione video: retry/Rispondi non deve
+        # lasciare la precedente offerta pending a occupare l'unico
+        # peer slot di camere come BTicino. Chiudi le vecchie dello
+        # stesso dispositivo prima di registrare la nuova.
+        for old_id, old in list(self._webrtc.items()):
+            if old.get("device_id") == device_id:
+                self._close_webrtc(old_id)
         webrtc_id = uuid.uuid4().hex
         entry: dict[str, Any] = {
             "webrtc_session_id": webrtc_id,
@@ -1416,6 +1431,9 @@ class DoorbellManager:
             "answer_count": 0, "remote_candidate_count": 0,
             "local_candidate_count": 0, "error_count": 0,
             "last_error_code": None, "last_error_message": None,
+            "offer_summary": _offer_summary(offer_sdp),
+            "handler_kind": "entity" if callable(handler)
+            else "provider",
         }
         self._webrtc[webrtc_id] = entry
         # Risposta alla chiamata: gli altri telefoni lo vedono in
@@ -1427,8 +1445,8 @@ class DoorbellManager:
                  "at": int(self._now())})
         _LOGGER.info(
             "Habix Citofono: offer WebRTC avviata entity=%s "
-            "provider=%s offer_bytes=%d", entity_id,
-            bool(callable(provider_handler)), len(offer_sdp))
+            "handler=%s summary=%s", entity_id,
+            entry["handler_kind"], entry["offer_summary"])
         entry["handler_task"] = asyncio.create_task(
             self._async_run_webrtc_offer(
                 entry, entity, provider_handler, handler, offer_sdp))
@@ -1473,13 +1491,13 @@ class DoorbellManager:
         entry["handler_state"] = "running"
         entry["handler_started"].set()
         try:
-            if callable(provider_handler):
+            if callable(handler):
+                result = handler(
+                    offer_sdp, entry["webrtc_session_id"], send_message)
+            else:
                 result = provider_handler(
                     entity, offer_sdp, entry["webrtc_session_id"],
                     send_message)
-            else:
-                result = handler(
-                    offer_sdp, entry["webrtc_session_id"], send_message)
             if inspect.isawaitable(result):
                 await result
             entry["handler_state"] = "done"
@@ -1512,6 +1530,8 @@ class DoorbellManager:
             "errors": entry.get("error_count", 0),
             "last_error_code": entry.get("last_error_code"),
             "last_error_message": entry.get("last_error_message"),
+            "handler_kind": entry.get("handler_kind"),
+            "offer": entry.get("offer_summary"),
         }
 
     def _webrtc_incoming(
@@ -1617,13 +1637,13 @@ class DoorbellManager:
                 501, "La camera non accetta candidati ICE.",
                 "webrtc_not_supported")
         try:
-            if callable(provider_method):
+            if callable(method):
+                result = method(entry["webrtc_session_id"],
+                                _make_ice_candidate(parsed))
+            else:
                 result = provider_method(
                     entity, entry["webrtc_session_id"],
                     _make_ice_candidate(parsed))
-            else:
-                result = method(entry["webrtc_session_id"],
-                                _make_ice_candidate(parsed))
             if inspect.isawaitable(result):
                 await result
             entry["local_candidate_count"] = entry.get(
@@ -1656,13 +1676,15 @@ class DoorbellManager:
         if not entry or entry["closed"]:
             return
         entry["closed"] = True
-        task = entry.get("handler_task")
-        if task is not None and not task.done():
-            task.cancel()
+        # Non cancellare l'handler: con BTicino puo' essere in
+        # attesa dell'ack Netatmo; cancellarlo impedirebbe la
+        # terminate della sessione appena creata e lascerebbe il
+        # peer slot occupato. close_webrtc_session dell'entita'
+        # fa terminare l'handler in modo pulito.
         entity = self._entity_object(entry["entity_id"])
         provider = getattr(entity, "webrtc_provider", None)
-        closers = [getattr(provider, "close_webrtc_session", None),
-                   getattr(entity, "close_webrtc_session", None)]
+        closers = [getattr(entity, "close_webrtc_session", None),
+                   getattr(provider, "close_webrtc_session", None)]
         for close in closers:
             if callable(close):
                 try:
@@ -1671,6 +1693,34 @@ class DoorbellManager:
                     _LOGGER.debug("Chiusura sessione WebRTC fallita",
                                   exc_info=True)
                 break
+
+
+def _offer_summary(offer_sdp: str) -> dict[str, Any]:
+    """Diagnostica offer senza SDP/candidati/credenziali ICE."""
+    media: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for raw in offer_sdp.splitlines():
+        line = raw.strip()
+        if line.startswith("m="):
+            parts = line[2:].split()
+            current = {"kind": parts[0] if parts else "?",
+                       "direction": None, "codecs": [],
+                       "candidates": 0}
+            media.append(current)
+        elif current is not None and line in (
+                "a=sendrecv", "a=recvonly", "a=sendonly",
+                "a=inactive"):
+            current["direction"] = line[2:]
+        elif current is not None and line.startswith("a=rtpmap:"):
+            codec = line.split(None, 1)[-1].split("/", 1)[0]
+            if codec not in current["codecs"]:
+                current["codecs"].append(codec)
+        elif current is not None and line.startswith("a=candidate:"):
+            current["candidates"] += 1
+    return {"bytes": len(offer_sdp.encode()),
+            "media": media,
+            "data_channel": any(m["kind"] == "application"
+                                for m in media)}
 
 
 # --------------------------------------------------------- serializzazione

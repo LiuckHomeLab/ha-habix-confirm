@@ -1,7 +1,7 @@
 {
-  "apk_url": "https://raw.githubusercontent.com/LiuckHomeLab/ha-habix-confirm/main/habix-confirm-0.5.5.apk",
-  "notes": "App riorganizzata in quattro sezioni con navigazione in basso: Casa (stato, richiesta da confermare, tessere Citofono/Widget/Spesa/Identità), Citofono (stato chiamate e diagnostica richiudibile), Widget (stato, shortcut e widget disponibili), Impostazioni (identità, aggiornamenti, abbinamento). Stesse funzioni della 0.5.4, inclusi fix video citofono. Installabile sopra la versione attuale senza perdere abbinamento e widget: non disinstallare.",
-  "sha256": "baf309d3f17b88ecc8f468e6059c2f9cf75c6acb43773e07c7903a1990f7a785",
-  "version_code": 26,
-  "version_name": "0.5.5"
+  "apk_url": "https://raw.githubusercontent.com/LiuckHomeLab/ha-habix-confirm/main/habix-confirm-0.5.6.apk",
+  "notes": "Fix video Habix Citofono: una sola connessione audio/video, Rispondi attiva il microfono senza seconda negoziazione, ordine audio/video e codec allineati a Home Assistant, chiusura pulita delle sessioni in attesa e messaggi semplici se il citofono non risponde al video. Richiede Habix Confirm 0.2.2 in Home Assistant. Installabile sopra la versione attuale senza perdere abbinamento e widget: non disinstallare.",
+  "sha256": "2d968e837f5b1dc20ae754999038ce2273ea631b961f81dd1f46eeb9d35542aa",
+  "version_code": 27,
+  "version_name": "0.5.6"
 }

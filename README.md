@@ -35,7 +35,7 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
   impronta si invalida se si registra una nuova impronta.
   Grafica Habix e aggiornamenti in-app da GitHub. Schermata
   principale in quattro sezioni con navigazione in basso (app
-  0.5.5): **Casa** (stato, richiesta da confermare, tessere
+  0.5.6): **Casa** (stato, richiesta da confermare, tessere
   Citofono/Widget/Spesa/Identità), **Citofono** (stato chiamate,
   registrazione telefono, diagnostica richiudibile), **Widget**
   (stato, shortcut, widget disponibili) e **Impostazioni**

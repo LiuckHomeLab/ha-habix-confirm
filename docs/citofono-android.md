@@ -7,7 +7,7 @@ cancelletto sempre visibile** con esito `Invio…` → `Aperto ✓`
 oppure `Non confermata, riprova`, fallback `Riprova live` /
 `Apri HA`.
 
-Stato: Habix Home 0.5.5 con FCM SDK incluso, codice allineato al backend
+Stato: Habix Home 0.5.6 con FCM SDK incluso, codice allineato al backend
 `doorbell.py`; APK senza `google-services.json` non riceve push. La push FCM si attiva solo con
 `google-services.json` reale (sotto).
 
