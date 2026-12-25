@@ -1,13 +1,21 @@
-"""Contratto registrazione token FCM citofono (app 0.5.2).
+"""Contratto registrazione token FCM citofono (app 0.5.3).
 
 Regressione 0.5.1: il listener di successo veniva aggiunto con
 task.getClass().getMethod(...); l'implementazione di Task
 (com.google.android.gms.tasks.zzw) e' package-private, quindi
 invoke() lanciava IllegalAccessException, ingoiata in silenzio:
 token mai richiesto, targets=0 in Home Assistant.
+
+Regressione 0.5.2: il merge manifest scartava le dichiarazioni
+duplicate di ComponentDiscoveryService delle AAR Firebase,
+perdendo i meta-data dei registrar (messaging, installations,
+datatransport): FirebaseMessaging.getInstance() esplodeva con
+"Firebase Messaging component is not present".
 """
+import importlib.util
 import json
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
@@ -73,6 +81,74 @@ def test_doorbell_card_visible_with_retry_button():
 def test_base_fcm_service_not_duplicated_in_merge():
     assert "com.google.firebase.messaging." in FIREBASE_BUILD
     assert "FirebaseMessagingService" in FIREBASE_BUILD
+
+
+def _aar_manifest(registrars):
+    meta = "".join(
+        f'<meta-data android:name="com.google.firebase.components:{name}"'
+        ' android:value="com.google.firebase.components.ComponentRegistrar"/>'
+        for name in registrars)
+    return (
+        '<manifest xmlns:android='
+        '"http://schemas.android.com/apk/res/android"'
+        ' package="com.google.firebase"><application>'
+        '<service android:name="com.google.firebase.components.'
+        'ComponentDiscoveryService" android:exported="false">'
+        f"{meta}</service></application></manifest>")
+
+
+def test_merge_keeps_all_firebase_registrars(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "firebase_build", ROOT / "tools/firebase_build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    main = tmp_path / "main.xml"
+    main.write_text(
+        '<manifest xmlns:android='
+        '"http://schemas.android.com/apk/res/android"'
+        ' package="it.habix.confirm"><application/></manifest>')
+    fragment = tmp_path / "fragment.xml"
+    fragment.write_text(
+        '<manifest xmlns:android='
+        '"http://schemas.android.com/apk/res/android">'
+        "<application/></manifest>")
+    # Come le AAR reali: stessa service, registrar diversi.
+    aars = []
+    for index, registrars in enumerate((
+            ["com.google.firebase.FirebaseCommonKtxRegistrar"],
+            ["com.google.firebase.messaging.FirebaseMessagingKtxRegistrar",
+             "com.google.firebase.messaging.FirebaseMessagingRegistrar"],
+            ["com.google.firebase.installations."
+             "FirebaseInstallationsRegistrar"],
+            ["com.google.firebase.datatransport.TransportRegistrar"])):
+        path = tmp_path / f"aar{index}.xml"
+        path.write_text(_aar_manifest(registrars))
+        aars.append(path)
+
+    out = tmp_path / "merged.xml"
+    module.merge_manifest(main, fragment, aars, "it.habix.confirm", out)
+
+    ns = "{http://schemas.android.com/apk/res/android}"
+    root = ET.parse(out).getroot()
+    services = [node for node in root.iter("service")
+                if node.get(f"{ns}name", "").endswith(
+                    "ComponentDiscoveryService")]
+    assert len(services) == 1
+    names = {meta.get(f"{ns}name") for meta in services[0]}
+    assert names == {
+        "com.google.firebase.components:"
+        "com.google.firebase.FirebaseCommonKtxRegistrar",
+        "com.google.firebase.components:"
+        "com.google.firebase.messaging.FirebaseMessagingKtxRegistrar",
+        "com.google.firebase.components:"
+        "com.google.firebase.messaging.FirebaseMessagingRegistrar",
+        "com.google.firebase.components:"
+        "com.google.firebase.installations."
+        "FirebaseInstallationsRegistrar",
+        "com.google.firebase.components:"
+        "com.google.firebase.datatransport.TransportRegistrar",
+    }
 
 
 def test_app_version_aligned_manifest_and_update_channel():

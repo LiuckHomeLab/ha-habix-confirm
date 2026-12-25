@@ -20,6 +20,12 @@ Cosa fa, in modo deterministico e verificabile:
      AAR (permessi, provider, service, receiver, meta-data),
      sostituendo ${applicationId} e dichiarando android:exported
      dove le AAR vecchie lo omettono (richiesto da Android 12+).
+     Se piu' AAR dichiarano lo stesso componente (tipico:
+     ComponentDiscoveryService), i figli vengono uniti: scartare
+     le dichiarazioni successive perde i meta-data dei registrar
+     Firebase e a runtime FirebaseMessaging non esiste come
+     componente ("Firebase Messaging component is not present",
+     bug app 0.5.2).
   5. Scrive inputs.sh per build-apk.sh (manifest unito, cartelle
      res, jar, package per aapt2 --extra-packages).
 
@@ -362,8 +368,44 @@ def merge_manifest(main_path: Path, fragment_path: Path,
     def component_key(node) -> tuple[str, str | None]:
         return (local(node.tag), node.get(android_attr("name")))
 
-    existing_components = {component_key(node)
+    existing_components = {component_key(node): node
                            for node in application}
+    # Registrar dichiarati dalle AAR: a merge finito devono
+    # esserci tutti, altrimenti la build si ferma invece di
+    # produrre un APK che a runtime non trova i componenti.
+    expected_registrars: set[str] = set()
+
+    def merge_duplicate(existing, incoming) -> None:
+        """Unisce una dichiarazione duplicata in quella presente.
+
+        Le AAR Firebase dichiarano tutte lo stesso
+        ComponentDiscoveryService, ciascuna con i meta-data dei
+        propri registrar: tenere solo la prima (bug 0.5.2)
+        lasciava nel manifest il solo FirebaseCommonKtxRegistrar
+        e FirebaseMessaging.getInstance() esplodeva con
+        "Firebase Messaging component is not present".
+        """
+        for attr, value in incoming.attrib.items():
+            if attr not in existing.attrib:
+                existing.set(attr, value)
+            elif (attr == android_attr("directBootAware")
+                    and value == "true"):
+                existing.set(attr, "true")
+        existing_meta = {
+            node.get(android_attr("name"))
+            for node in children(existing, "meta-data")}
+        existing_signatures = {
+            ET.tostring(node) for node in existing
+            if local(node.tag) != "meta-data"}
+        for node in incoming:
+            if local(node.tag) == "meta-data":
+                name = node.get(android_attr("name"))
+                if name not in existing_meta:
+                    existing_meta.add(name)
+                    existing.append(node)
+            elif ET.tostring(node) not in existing_signatures:
+                existing_signatures.add(ET.tostring(node))
+                existing.append(node)
 
     def merge_from(manifest_path: Path) -> None:
         other_root = ET.parse(manifest_path).getroot()
@@ -387,8 +429,6 @@ def merge_manifest(main_path: Path, fragment_path: Path,
                     "uses-library"):
                 continue
             key = component_key(node)
-            if key in existing_components:
-                continue
             # Il servizio FCM base della libreria dichiara lo
             # stesso intent-filter MESSAGING_EVENT del nostro
             # DoorbellFirebaseMessagingService (sottoclasse):
@@ -399,14 +439,38 @@ def merge_manifest(main_path: Path, fragment_path: Path,
                        "com.google.firebase.messaging."
                        "FirebaseMessagingService"):
                 continue
-            existing_components.add(key)
-            application.append(clean_node(node, app_id))
+            if key == ("service", "com.google.firebase.components."
+                       "ComponentDiscoveryService"):
+                for meta in children(node, "meta-data"):
+                    name = meta.get(android_attr("name"))
+                    if name:
+                        expected_registrars.add(name)
+            cleaned = clean_node(node, app_id)
+            existing = existing_components.get(key)
+            if existing is not None:
+                merge_duplicate(existing, cleaned)
+                continue
+            existing_components[key] = cleaned
+            application.append(cleaned)
 
     # Prima il frammento nostro (servizio FCM), poi le AAR.
     if fragment_path.is_file():
         merge_from(fragment_path)
     for manifest_path in aar_manifests:
         merge_from(manifest_path)
+
+    discovery = existing_components.get(
+        ("service", "com.google.firebase.components."
+         "ComponentDiscoveryService"))
+    present_registrars = (
+        {meta.get(android_attr("name"))
+         for meta in children(discovery, "meta-data")}
+        if discovery is not None else set())
+    missing_registrars = expected_registrars - present_registrars
+    if missing_registrars:
+        raise fail(
+            "merge manifest incompleto: registrar Firebase persi "
+            + ", ".join(sorted(missing_registrars)))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     main.write(out_path, encoding="utf-8", xml_declaration=True)

@@ -7,7 +7,7 @@ cancelletto sempre visibile** con esito `Invio…` → `Aperto ✓`
 oppure `Non confermata, riprova`, fallback `Riprova live` /
 `Apri HA`.
 
-Stato: Habix Home 0.5.2 con FCM SDK incluso, codice allineato al backend
+Stato: Habix Home 0.5.3 con FCM SDK incluso, codice allineato al backend
 `doorbell.py`; APK senza `google-services.json` non riceve push. La push FCM si attiva solo con
 `google-services.json` reale (sotto).
 
@@ -28,7 +28,10 @@ Come l'app lo usa:
   ultimo tentativo/esito): nessun errore silenzioso. (Bug 0.5.1:
   listener aggiunto via reflection sulla classe runtime di Task,
   package-private, IllegalAccessException ingoiata: token mai
-  richiesto, `targets=0`.)
+  richiesto, `targets=0`. Bug 0.5.2: merge manifest senza
+  registrar Firebase messaging/installations/datatransport,
+  "Firebase Messaging component is not present"; corretto in
+  0.5.3 unendo i meta-data dei componenti duplicati.)
 - `GET /session` — poll ogni 5 s: titolo dal `name` sessione,
   scadenza da `expires_at` (epoch), indicatori da
   `snapshot_available` / `camera_available` / `lock_available`.
