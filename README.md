@@ -33,7 +33,13 @@ Distribuzione APK diretto (niente Play Store), dedicata alla suite Habix.
   Un solo metodo attivo per telefono: impronta se disponibile,
   altrimenti PIN (Android 11+ per legarlo a ogni firma). La chiave
   impronta si invalida se si registra una nuova impronta.
-  Grafica Habix e aggiornamenti in-app da GitHub. Widget Home:
+  Grafica Habix e aggiornamenti in-app da GitHub. Schermata
+  principale in quattro sezioni con navigazione in basso (app
+  0.5.5): **Casa** (stato, richiesta da confermare, tessere
+  Citofono/Widget/Spesa/Identità), **Citofono** (stato chiamate,
+  registrazione telefono, diagnostica richiudibile), **Widget**
+  (stato, shortcut, widget disponibili) e **Impostazioni**
+  (metodo identità, aggiornamenti, abbinamento). Widget Home:
   lista spesa, shortcut singolo **1×1 tipo icona** (ridimensionabile),
   griglia fino a quattro shortcut, **Rifiuti 4×2** (tipi colorati,
   pannolini, Segna fuori/ritirato), **Promemoria 4×2** (propri,

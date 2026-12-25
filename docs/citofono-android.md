@@ -7,7 +7,7 @@ cancelletto sempre visibile** con esito `Invio…` → `Aperto ✓`
 oppure `Non confermata, riprova`, fallback `Riprova live` /
 `Apri HA`.
 
-Stato: Habix Home 0.5.4 con FCM SDK incluso, codice allineato al backend
+Stato: Habix Home 0.5.5 con FCM SDK incluso, codice allineato al backend
 `doorbell.py`; APK senza `google-services.json` non riceve push. La push FCM si attiva solo con
 `google-services.json` reale (sotto).
 
@@ -21,9 +21,9 @@ Come l'app lo usa:
 - `POST /fcm/register` `{fcm_token, platform, app_version}` — a
   ogni apertura app e ritorno in primo piano, dopo l'abbinamento,
   al boot, a ogni rotazione token e dal pulsante Registra /
-  Riprova nella scheda Citofono. Sempre, senza scorciatoia "gia'
+  Riprova nella sezione Citofono. Sempre, senza scorciatoia "gia'
   registrato": se il backend perde il token, la prossima apertura
-  lo rimette. Esito sempre visibile nella scheda Citofono
+  lo rimette. Esito sempre visibile nella sezione Citofono
   (versione app, Firebase in build, token, permesso notifiche,
   ultimo tentativo/esito): nessun errore silenzioso. (Bug 0.5.1:
   listener aggiunto via reflection sulla classe runtime di Task,

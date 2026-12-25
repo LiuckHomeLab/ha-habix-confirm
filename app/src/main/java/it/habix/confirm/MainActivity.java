@@ -132,6 +132,16 @@ public class MainActivity extends Activity {
     private Button doorbellRegisterButton;
     private Button doorbellNotificationButton;
     private TextView identityStatus;
+    // Navigazione principale: Casa / Citofono / Widget / Impostazioni.
+    private final LinearLayout[] tabPages = new LinearLayout[4];
+    private final TextView[] tabLabels = new TextView[4];
+    private final ImageView[] tabIcons = new ImageView[4];
+    private int currentTab;
+    private TextView homeDoorbellState;
+    private TextView homeIdentityState;
+    private TextView doorbellSummary;
+    private LinearLayout doorbellDiagBody;
+    private TextView doorbellDiagToggle;
     private EditText identityCodeField;
     private Button identityButton;
 
@@ -263,8 +273,29 @@ public class MainActivity extends Activity {
             doorbellStatus.setText(DoorbellPush.diagnosticText(
                     this, appVersionName(),
                     notificationPermissionGranted()));
-            doorbellStatus.setTextColor(
-                    DoorbellPush.lastStatusOk(this) ? GREEN : MUTED);
+            boolean ok = DoorbellPush.lastStatusOk(this);
+            doorbellStatus.setTextColor(ok ? GREEN : MUTED);
+            if (doorbellSummary != null) {
+                doorbellSummary.setText(!isPaired()
+                        ? "Telefono non abbinato: abbinalo in "
+                                + "Impostazioni per ricevere le chiamate."
+                        : ok
+                        ? "Chiamate attive ✓\n"
+                                + "Notifiche: "
+                                + (notificationPermissionGranted()
+                                        ? "concesse" : "da attivare")
+                                + " · Telefono registrato in "
+                                + "Home Assistant."
+                        : "Registrazione da verificare: tocca "
+                                + "Registra / Riprova, poi apri "
+                                + "Diagnostica se resta l'errore.");
+                doorbellSummary.setTextColor(ok ? GREEN : MUTED);
+            }
+            if (homeDoorbellState != null) {
+                homeDoorbellState.setText(ok
+                        ? "Chiamate attive ✓" : "Da verificare");
+                homeDoorbellState.setTextColor(ok ? GREEN : WARN);
+            }
             boolean inFlight = DoorbellPush.registrationInFlight();
             doorbellRegisterButton.setEnabled(!inFlight);
             doorbellRegisterButton.setAlpha(inFlight ? 0.45f : 1f);
@@ -474,15 +505,105 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    /** Pagina di una sezione: scroll proprio, niente unica lunga lista. */
+    private LinearLayout tabPage(LinearLayout pages) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(20), dp(6), dp(20), dp(28));
+        scroll.addView(page);
+        pages.addView(scroll);
+        return page;
+    }
+
+    private void selectTab(int tab) {
+        currentTab = tab;
+        for (int i = 0; i < tabPages.length; i++) {
+            if (tabPages[i] == null) {
+                continue;
+            }
+            // tabPages contiene le pagine; la visibilita' sta sullo
+            // ScrollView genitore.
+            View scroll = (View) tabPages[i].getParent();
+            scroll.setVisibility(i == tab ? View.VISIBLE : View.GONE);
+            int color = i == tab ? TEXT : FAINT;
+            tabLabels[i].setTextColor(color);
+            tabLabels[i].setTypeface(i == tab
+                    ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            tabIcons[i].setColorFilter(color);
+        }
+        if (!isTransparentConfirm()) {
+            prefs.edit().putInt("ui_tab", tab).apply();
+            if (tab == 1) {
+                runOptional(this::refreshDoorbellStatus);
+            } else if (tab == 2) {
+                runOptional(this::refreshWidgetSection);
+            }
+        }
+    }
+
+    /** Tessera di sintesi in Casa: tocco = sezione o azione. */
+    private LinearLayout homeTile(int iconRes, String title,
+                                  TextView state, Runnable action) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setBackground(rounded(CARD, 18, BORDER));
+        tile.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tile.setLayoutParams(lp);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(INFO);
+        icon.setLayoutParams(new LinearLayout.LayoutParams(dp(28), dp(28)));
+        tile.addView(icon);
+        TextView t = text(title, 16, TEXT, true);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        tLp.setMargins(0, dp(8), 0, 0);
+        t.setLayoutParams(tLp);
+        tile.addView(t);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        sLp.setMargins(0, dp(3), 0, 0);
+        state.setLayoutParams(sLp);
+        tile.addView(state);
+        tile.setOnClickListener(v -> action.run());
+        return tile;
+    }
+
+    private LinearLayout tileRow(LinearLayout left, LinearLayout right) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(12), 0, 0);
+        row.setLayoutParams(lp);
+        row.addView(left);
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(dp(12), 1));
+        row.addView(spacer);
+        row.addView(right);
+        return row;
+    }
+
     protected void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(24), dp(20), dp(28));
+        root.setBackgroundColor(BG);
 
-        // --- Testata: logo, titolo, versione
+        // --- Testata: logo, titolo, versione (sempre visibile)
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(24), dp(20), dp(10));
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic_launcher_foreground);
         logo.setLayoutParams(new LinearLayout.LayoutParams(dp(54), dp(54)));
@@ -494,8 +615,7 @@ public class MainActivity extends Activity {
         titlesLp.setMargins(dp(14), 0, 0, 0);
         titles.setLayoutParams(titlesLp);
         titles.addView(text("Habix Home", 24, TEXT, true));
-        titles.addView(text("Spesa, shortcut e conferma identità",
-                14, MUTED, false));
+        titles.addView(text("Casa, citofono e widget", 14, MUTED, false));
         header.addView(titles);
         TextView versionChip = text("v" + appVersionName(), 13, MUTED, true);
         versionChip.setBackground(rounded(TILE, 999, BORDER));
@@ -503,6 +623,32 @@ public class MainActivity extends Activity {
         header.addView(versionChip);
         root.addView(header);
 
+        // Messaggi transitori (esiti, errori): sopra le sezioni,
+        // visibili da qualunque scheda.
+        messageView = text("", 14, WARN, false);
+        LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        msgLp.setMargins(dp(24), dp(2), dp(24), dp(8));
+        messageView.setLayoutParams(msgLp);
+        messageView.setVisibility(View.GONE);
+        root.addView(messageView);
+
+        LinearLayout pages = new LinearLayout(this);
+        pages.setOrientation(LinearLayout.VERTICAL);
+        pages.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(pages);
+        LinearLayout homePage = tabPage(pages);
+        LinearLayout doorbellPage = tabPage(pages);
+        LinearLayout widgetPage = tabPage(pages);
+        LinearLayout settingsPage = tabPage(pages);
+        tabPages[0] = homePage;
+        tabPages[1] = doorbellPage;
+        tabPages[2] = widgetPage;
+        tabPages[3] = settingsPage;
+
+        // ================= Casa =================
         // --- Stato abbinamento
         LinearLayout statusCard = card();
         LinearLayout statusRow = new LinearLayout(this);
@@ -524,37 +670,9 @@ public class MainActivity extends Activity {
         statusTexts.addView(statusSub);
         statusRow.addView(statusTexts);
         statusCard.addView(statusRow);
-        root.addView(statusCard);
+        homePage.addView(statusCard);
 
-        // --- Metodo di conferma identità (impronta o PIN telefono)
-        LinearLayout identityCard = card();
-        identityCard.addView(sectionLabel("Conferma identità"));
-        identityStatus = text("", 15, MUTED, false);
-        LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        idLp.setMargins(0, dp(10), 0, 0);
-        identityStatus.setLayoutParams(idLp);
-        identityCard.addView(identityStatus);
-        identityCodeField = field(
-                "Codice dal pannello Habix Confirm in HA", "");
-        identityCard.addView(identityCodeField);
-        identityButton = primaryButton("Attiva metodo");
-        identityButton.setOnClickListener(v -> activateAuthMethod());
-        identityCard.addView(identityButton);
-        root.addView(identityCard);
-
-        // Messaggi transitori (esiti, errori)
-        messageView = text("", 14, WARN, false);
-        LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        msgLp.setMargins(dp(4), dp(12), dp(4), 0);
-        messageView.setLayoutParams(msgLp);
-        messageView.setVisibility(View.GONE);
-        root.addView(messageView);
-
-        // --- Richiesta da confermare
+        // --- Richiesta da confermare: protagonista solo quando c'e'
         LinearLayout challengeCard = card();
         LinearLayout chHeader = new LinearLayout(this);
         chHeader.setOrientation(LinearLayout.HORIZONTAL);
@@ -614,7 +732,7 @@ public class MainActivity extends Activity {
         rejectButton = ghostButton("Rifiuta", RED);
         rejectButton.setOnClickListener(v -> rejectCurrent());
         challengeCard.addView(rejectButton);
-        root.addView(challengeCard);
+        homePage.addView(challengeCard);
 
         // --- Azioni rapide
         LinearLayout actionsRow = new LinearLayout(this);
@@ -633,9 +751,85 @@ public class MainActivity extends Activity {
         Button test = smallGhostButton("Prova conferma");
         test.setOnClickListener(v -> localTest());
         actionsRow.addView(test);
-        root.addView(actionsRow);
+        homePage.addView(actionsRow);
 
-        // --- Widget e shortcut (lista spesa + shortcut sul telefono)
+        // --- Tessere di sintesi verso le sezioni
+        homeDoorbellState = text("Stato chiamate", 13, MUTED, false);
+        homeIdentityState = text("Impronta o PIN", 13, MUTED, false);
+        homePage.addView(tileRow(
+                homeTile(R.drawable.ic_bell, "Citofono",
+                        homeDoorbellState, () -> selectTab(1)),
+                homeTile(R.drawable.ic_grid, "Widget",
+                        text("Spesa, rifiuti, promemoria", 13, MUTED, false),
+                        () -> selectTab(2))));
+        homePage.addView(tileRow(
+                homeTile(R.drawable.ic_cart, "Spesa",
+                        text("Aggiungi alla lista", 13, MUTED, false),
+                        () -> {
+                            try {
+                                startActivity(new Intent(this,
+                                        ShoppingAddActivity.class));
+                            } catch (Exception e) {
+                                toast("Lista spesa non disponibile.");
+                            }
+                        }),
+                homeTile(R.drawable.ic_fingerprint, "Identità",
+                        homeIdentityState, () -> selectTab(3))));
+
+        // ================= Citofono =================
+        LinearLayout doorbellCard = card();
+        doorbellCard.addView(sectionLabel("Citofono"));
+        doorbellSummary = text("", 15, MUTED, false);
+        LinearLayout.LayoutParams dsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        dsLp.setMargins(0, dp(10), 0, 0);
+        doorbellSummary.setLayoutParams(dsLp);
+        doorbellCard.addView(doorbellSummary);
+        doorbellRegisterButton = primaryButton(
+                "Registra / Riprova token citofono");
+        doorbellRegisterButton.setOnClickListener(v -> {
+            DoorbellPush.setStatusListener(
+                    this::refreshDoorbellStatus);
+            DoorbellPush.registerTokenIfPaired(this);
+            refreshDoorbellStatus();
+        });
+        doorbellCard.addView(doorbellRegisterButton);
+        doorbellNotificationButton = ghostButton(
+                "Attiva notifiche citofono", TEXT);
+        doorbellNotificationButton.setOnClickListener(
+                v -> requestNotificationPermission());
+        doorbellCard.addView(doorbellNotificationButton);
+        doorbellPage.addView(doorbellCard);
+
+        // Diagnostica tecnica: richiudibile, chiusa di default.
+        LinearLayout diagCard = card();
+        LinearLayout diagHeader = new LinearLayout(this);
+        diagHeader.setOrientation(LinearLayout.HORIZONTAL);
+        diagHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView diagLabel = sectionLabel("Diagnostica");
+        diagLabel.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        diagHeader.addView(diagLabel);
+        doorbellDiagToggle = text("Mostra", 14, INFO, true);
+        diagHeader.addView(doorbellDiagToggle);
+        diagHeader.setOnClickListener(v -> setDoorbellDiagExpanded(
+                doorbellDiagBody.getVisibility() != View.VISIBLE));
+        diagCard.addView(diagHeader);
+        doorbellDiagBody = new LinearLayout(this);
+        doorbellDiagBody.setOrientation(LinearLayout.VERTICAL);
+        doorbellStatus = text("", 15, MUTED, false);
+        LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        dbLp.setMargins(0, dp(10), 0, 0);
+        doorbellStatus.setLayoutParams(dbLp);
+        doorbellDiagBody.addView(doorbellStatus);
+        diagCard.addView(doorbellDiagBody);
+        doorbellPage.addView(diagCard);
+        setDoorbellDiagExpanded(false);
+
+        // ================= Widget =================
         LinearLayout widgetCard = card();
         widgetCard.addView(sectionLabel("Widget e shortcut"));
         widgetStatus = text(
@@ -658,34 +852,46 @@ public class MainActivity extends Activity {
         Button refreshWidgets = ghostButton("Aggiorna widget", TEXT);
         refreshWidgets.setOnClickListener(v -> refreshWidgetSection());
         widgetCard.addView(refreshWidgets);
-        root.addView(widgetCard);
+        widgetPage.addView(widgetCard);
 
-        // --- Citofono: stato push FCM sempre visibile, niente
-        // errori silenziosi (versione, Firebase, token, esito).
-        LinearLayout doorbellCard = card();
-        doorbellCard.addView(sectionLabel("Citofono"));
-        doorbellStatus = text("", 15, MUTED, false);
-        LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(
+        LinearLayout widgetListCard = card();
+        widgetListCard.addView(sectionLabel("Widget disponibili"));
+        TextView widgetList = text(
+                "• Shortcut (1×1) e Griglia shortcut\n"
+                + "• Spesa\n"
+                + "• Rifiuti (4×2)\n"
+                + "• Promemoria (4×2)\n"
+                + "• Casa a colpo d'occhio (4×2)\n\n"
+                + "Per aggiungerli: tieni premuto su uno spazio vuoto "
+                + "della schermata Home del telefono → Widget → "
+                + "Habix Home.",
+                15, MUTED, false);
+        LinearLayout.LayoutParams wlLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        dbLp.setMargins(0, dp(10), 0, 0);
-        doorbellStatus.setLayoutParams(dbLp);
-        doorbellCard.addView(doorbellStatus);
-        doorbellRegisterButton = primaryButton(
-                "Registra / Riprova token citofono");
-        doorbellRegisterButton.setOnClickListener(v -> {
-            DoorbellPush.setStatusListener(
-                    this::refreshDoorbellStatus);
-            DoorbellPush.registerTokenIfPaired(this);
-            refreshDoorbellStatus();
-        });
-        doorbellCard.addView(doorbellRegisterButton);
-        doorbellNotificationButton = ghostButton(
-                "Attiva notifiche citofono", TEXT);
-        doorbellNotificationButton.setOnClickListener(
-                v -> requestNotificationPermission());
-        doorbellCard.addView(doorbellNotificationButton);
-        root.addView(doorbellCard);
+        wlLp.setMargins(0, dp(10), 0, 0);
+        widgetList.setLayoutParams(wlLp);
+        widgetListCard.addView(widgetList);
+        widgetPage.addView(widgetListCard);
+
+        // ================= Impostazioni =================
+        // --- Metodo di conferma identità (impronta o PIN telefono)
+        LinearLayout identityCard = card();
+        identityCard.addView(sectionLabel("Conferma identità"));
+        identityStatus = text("", 15, MUTED, false);
+        LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        idLp.setMargins(0, dp(10), 0, 0);
+        identityStatus.setLayoutParams(idLp);
+        identityCard.addView(identityStatus);
+        identityCodeField = field(
+                "Codice dal pannello Habix Confirm in HA", "");
+        identityCard.addView(identityCodeField);
+        identityButton = primaryButton("Attiva metodo");
+        identityButton.setOnClickListener(v -> activateAuthMethod());
+        identityCard.addView(identityButton);
+        settingsPage.addView(identityCard);
 
         // --- Aggiornamenti
         LinearLayout updateCard = card();
@@ -712,7 +918,7 @@ public class MainActivity extends Activity {
         notificationButton.setOnClickListener(
                 v -> requestNotificationPermission());
         updateCard.addView(notificationButton);
-        root.addView(updateCard);
+        settingsPage.addView(updateCard);
 
         // --- Abbinamento (collassato se già abbinato)
         LinearLayout pairingCard = card();
@@ -745,7 +951,7 @@ public class MainActivity extends Activity {
         pair.setOnClickListener(v -> pair());
         pairingBody.addView(pair);
         pairingCard.addView(pairingBody);
-        root.addView(pairingCard);
+        settingsPage.addView(pairingCard);
         setPairingExpanded(!isPaired());
 
         // --- Scollega + piè di pagina
@@ -761,9 +967,10 @@ public class MainActivity extends Activity {
             refreshDoorbellStatus();
             showChallenge(null);
             setPairingExpanded(true);
+            selectTab(3);
             toast("Dispositivo scollegato. Revoca anche in Home Assistant.");
         });
-        root.addView(unpair);
+        settingsPage.addView(unpair);
 
         TextView footer = text("Habix Home " + appVersionName()
                 + " · APK diretto Habix, aggiornamenti verificati per firma",
@@ -774,14 +981,52 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         ftLp.setMargins(0, dp(20), 0, 0);
         footer.setLayoutParams(ftLp);
-        root.addView(footer);
+        settingsPage.addView(footer);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        scroll.setFillViewport(true);
-        scroll.addView(root);
-        setContentView(scroll);
+        // --- Navigazione inferiore
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setBackgroundColor(CARD);
+        nav.setPadding(dp(8), dp(8), dp(8), dp(10));
+        String[] labels = {"Casa", "Citofono", "Widget", "Impostazioni"};
+        int[] icons = {R.drawable.ic_home, R.drawable.ic_bell,
+                R.drawable.ic_grid, R.drawable.ic_settings};
+        for (int i = 0; i < labels.length; i++) {
+            final int tab = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            item.setPadding(0, dp(4), 0, dp(2));
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(icons[i]);
+            icon.setLayoutParams(
+                    new LinearLayout.LayoutParams(dp(26), dp(26)));
+            item.addView(icon);
+            TextView label = text(labels[i], 12, FAINT, false);
+            label.setGravity(Gravity.CENTER);
+            item.addView(label);
+            tabIcons[i] = icon;
+            tabLabels[i] = label;
+            item.setOnClickListener(v -> selectTab(tab));
+            nav.addView(item);
+        }
+        root.addView(nav);
+
+        setContentView(root);
+        int initial = prefs.getInt("ui_tab", 0);
+        selectTab(initial >= 0 && initial < 4 ? initial : 0);
         showChallenge(null);
+    }
+
+    private void setDoorbellDiagExpanded(boolean expanded) {
+        if (doorbellDiagBody == null) {
+            return;
+        }
+        doorbellDiagBody.setVisibility(
+                expanded ? View.VISIBLE : View.GONE);
+        doorbellDiagToggle.setText(expanded ? "Nascondi" : "Mostra");
     }
 
     private void setPairingExpanded(boolean expanded) {
@@ -829,11 +1074,18 @@ public class MainActivity extends Activity {
                 statusTitle.setText("Telefono abbinato");
                 statusSub.setText(prefs.getString("device_name", "Telefono")
                         + " · " + haHost());
-            } else {
+            }
+            if (homeIdentityState != null) {
+                String method = registeredAuthMethod();
+                homeIdentityState.setText(method == null
+                        ? "Da abbinare"
+                        : methodLabel(method) + " attiva");
+            }
+            if (!isPaired()) {
                 statusDot.setBackground(rounded(WARN, 999, 0));
                 statusTitle.setText("Non abbinato");
                 statusSub.setText(
-                        "Genera un codice in Home Assistant e abbina qui sotto.");
+                        "Genera un codice in Home Assistant e abbina in Impostazioni.");
             }
         });
     }
@@ -855,6 +1107,9 @@ public class MainActivity extends Activity {
                 rejectButton.setEnabled(false);
                 rejectButton.setAlpha(0.45f);
             } else {
+                if (!isTransparentConfirm()) {
+                    selectTab(0);
+                }
                 challengeTitle.setText(
                         ch.optString("title", "Conferma richiesta"));
                 String desc = ch.optString("description", "");
@@ -887,20 +1142,8 @@ public class MainActivity extends Activity {
             // sezione Aggiornamenti in evidenza.
             returnToCaller = false;
             checkForUpdates(true);
-            if (updateStatus != null) {
-                updateStatus.post(() -> {
-                    android.view.ViewParent parent =
-                            updateStatus.getParent();
-                    while (parent instanceof android.view.View) {
-                        ((android.view.View) parent)
-                                .requestRectangleOnScreen(
-                                        new android.graphics.Rect(
-                                                0, 0,
-                                                updateStatus.getWidth(),
-                                                updateStatus.getHeight()));
-                        parent = parent.getParent();
-                    }
-                });
+            if (!isTransparentConfirm()) {
+                selectTab(3);
             }
         }
         Uri data = intent.getData();
