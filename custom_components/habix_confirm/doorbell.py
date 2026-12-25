@@ -1705,7 +1705,10 @@ def _offer_summary(offer_sdp: str) -> dict[str, Any]:
             parts = line[2:].split()
             current = {"kind": parts[0] if parts else "?",
                        "direction": None, "codecs": [],
-                       "candidates": 0}
+                       "payload_types": parts[3:] if len(parts) > 3 else [],
+                       "mid": None, "msid": 0, "ssrc": 0,
+                       "rtcp_mux": False, "bundle_only": False,
+                       "candidate_types": [], "candidates": 0}
             media.append(current)
         elif current is not None and line in (
                 "a=sendrecv", "a=recvonly", "a=sendonly",
@@ -1713,11 +1716,30 @@ def _offer_summary(offer_sdp: str) -> dict[str, Any]:
             current["direction"] = line[2:]
         elif current is not None and line.startswith("a=rtpmap:"):
             codec = line.split(None, 1)[-1].split("/", 1)[0]
-            if codec not in current["codecs"]:
-                current["codecs"].append(codec)
+            pt = line[len("a=rtpmap:"):].split(None, 1)[0]
+            entry = f"{pt}:{codec}"
+            if entry not in current["codecs"]:
+                current["codecs"].append(entry)
+        elif current is not None and line.startswith("a=mid:"):
+            current["mid"] = line[len("a=mid:"):]
+        elif current is not None and line.startswith("a=msid:"):
+            current["msid"] += 1
+        elif current is not None and line.startswith("a=ssrc:"):
+            current["ssrc"] += 1
+        elif current is not None and line == "a=rtcp-mux":
+            current["rtcp_mux"] = True
+        elif current is not None and line == "a=bundle-only":
+            current["bundle_only"] = True
         elif current is not None and line.startswith("a=candidate:"):
             current["candidates"] += 1
+            fields = line.split()
+            if "typ" in fields:
+                typ = fields[fields.index("typ") + 1]
+                if typ not in current["candidate_types"]:
+                    current["candidate_types"].append(typ)
     return {"bytes": len(offer_sdp.encode()),
+            "bundle": "a=group:BUNDLE" in offer_sdp,
+            "ice_lite": "a=ice-lite" in offer_sdp,
             "media": media,
             "data_channel": any(m["kind"] == "application"
                                 for m in media)}

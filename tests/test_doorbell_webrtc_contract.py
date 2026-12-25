@@ -1,4 +1,4 @@
-"""Contratto client WebRTC citofono (app 0.5.6).
+"""Contratto client WebRTC citofono (app 0.5.7).
 
 Regressioni dal test reale BTicino: video fermo su connessione.
 1. L'app attendeva la raccolta ICE completa prima dell'offer e il
@@ -46,16 +46,20 @@ def test_backend_offer_returns_session_immediately():
 
 
 def test_offer_matches_ha_frontend_shape():
-    # Audio prima del video, data channel da config, codec
-    # preferiti H264/Opus, niente seconda offerta per Rispondi.
-    assert ACTIVITY.index("addTransceiver('audio'") < ACTIVITY.index(
-        "addTransceiver('video'")
+    # Offerta iniziale identica a HA: audio/video recvonly, data
+    # channel da config, nessuna traccia locale, nessuna
+    # preferenza codec (cambia i payload type Chrome attesi dal
+    # firmware BTicino). Talkback solo da Rispondi, nuova sessione.
+    assert "addTransceiver('audio',{direction:'recvonly'})" in ACTIVITY
+    assert "addTransceiver('video',{direction:'recvonly'})" in ACTIVITY
     assert "createDataChannel(cfg.json.dataChannel)" in ACTIVITY
-    assert "['video/h264']" in ACTIVITY
-    assert "['audio/opus']" in ACTIVITY
-    assert "makeSilentTrack" in ACTIVITY
-    assert "audioSender.replaceTrack(micTrack)" in ACTIVITY
-    assert "connect(true)" not in ACTIVITY
+    assert ".setCodecPreferences(" not in ACTIVITY
+    assert "makeSilentTrack" not in ACTIVITY
+    assert "silentTrack" not in ACTIVITY
+    assert "peer.createOffer()" in ACTIVITY
+    assert "offerToReceiveAudio" not in ACTIVITY
+    assert "connect(true)" in ACTIVITY
+    assert "offerSummary" in ACTIVITY
 
 
 def test_pending_offer_closed_on_stop_and_timeout():

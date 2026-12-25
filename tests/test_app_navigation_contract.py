@@ -67,4 +67,4 @@ def test_updates_and_pairing_in_settings_page():
 def test_version_bumped_same_package():
     assert 'package="it.habix.confirm"' in MANIFEST
     assert 'android:versionCode="27"' in MANIFEST
-    assert 'android:versionName="0.5.6"' in MANIFEST
+    assert 'android:versionName="0.5.7"' in MANIFEST
