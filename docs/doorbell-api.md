@@ -117,9 +117,17 @@ Signaling inoltrato alla camera HA con la stessa API interna del
 frontend (`camera/webrtc/get_client_config`, `offer`, `candidate`):
 provider registrato (es. go2rtc) prima, altrimenti metodo nativo
 della camera; messaggi in arrivo bufferizzati con `seq` per il
-polling HTTP dell'app (che non ha una websocket HA). L'offer
-attende l'answer fino a ~12 s; se non arriva, `state: pending` e
-l'app continua a leggere `messages?since=next_since`.
+polling HTTP dell'app (che non ha una websocket HA). `POST /offer`
+restituisce **subito** `webrtc_session_id` con `state: pending`
+(come il websocket HA restituisce subito la sessione): l'app puo'
+cosi' inviare i candidati ICE locali mentre la camera produce
+l'answer. Bloccare la risposta fino all'answer ritardava i
+candidati locali di oltre 12 s e con BTicino/Netatmo il live
+restava in connessione (fix backend 0.2.1 / app 0.5.4). Answer,
+candidati remoti ed errori arrivano da
+`messages?since=next_since`; offer/messages/candidate includono
+`diagnostics` senza SDP/candidati (handler, answer ricevuta,
+conteggi ICE locali/remoti, ultimo errore).
 
 Limiti: funziona solo se la camera supporta WebRTC nativo o un
 provider da stream RTSP; **niente transcodifica né fallback HLS**

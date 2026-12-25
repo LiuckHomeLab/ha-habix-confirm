@@ -7,7 +7,7 @@ cancelletto sempre visibile** con esito `Invio…` → `Aperto ✓`
 oppure `Non confermata, riprova`, fallback `Riprova live` /
 `Apri HA`.
 
-Stato: Habix Home 0.5.3 con FCM SDK incluso, codice allineato al backend
+Stato: Habix Home 0.5.4 con FCM SDK incluso, codice allineato al backend
 `doorbell.py`; APK senza `google-services.json` non riceve push. La push FCM si attiva solo con
 `google-services.json` reale (sotto).
 
@@ -61,6 +61,14 @@ Come l'app lo usa:
   negoziazione riuscita. Se il talkback fallisce si resta in sola
   ricezione e l'app lo dichiara. Muto accende/spegne la traccia.
   `501 webrtc_not_supported` ⇒ fallback snapshot dichiarato.
+  I candidati ICE locali partono appena il backend restituisce
+  `webrtc_session_id`, senza attendere l'answer; i candidati
+  remoti arrivati prima dell'answer vengono messi in coda e
+  applicati dopo `setRemoteDescription` (prima venivano scartati
+  in silenzio). La schermata mostra una riga diagnostica video
+  (config ICE, offer, answer, ICE locale/remoto, track/frame) e
+  dopo 18 s senza frame dichiara timeout con l'ultimo stadio,
+  lasciando snapshot, Riprova live, Apri HA e Apri cancelletto.
   Aprire non chiude la sessione: una nuova negoziazione talkback
   resta possibile finché la chiamata è `ringing`.
 

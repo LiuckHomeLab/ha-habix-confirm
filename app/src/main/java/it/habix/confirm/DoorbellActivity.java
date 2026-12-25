@@ -83,6 +83,9 @@ public class DoorbellActivity extends Activity {
     private TextView titleView;
     private TextView subtitleView;
     private TextView statusView;
+    private TextView diagnosticView;
+    private String liveDiagnostic = "Video: avvio";
+    private int liveGeneration;
     private TextView chipSnapshot;
     private TextView chipVideo;
     private TextView chipAudio;
@@ -347,6 +350,18 @@ public class DoorbellActivity extends Activity {
 
         statusView = Ui.text(this, "", 14, Ui.MUTED, false);
         panel.addView(statusView);
+        diagnosticView = Ui.text(this, liveDiagnostic, 11,
+                Ui.FAINT, false);
+        diagnosticView.setSingleLine(true);
+        diagnosticView.setEllipsize(
+                android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams diagnosticLp =
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        diagnosticLp.setMargins(0, dp(4), 0, 0);
+        diagnosticView.setLayoutParams(diagnosticLp);
+        panel.addView(diagnosticView);
 
         // Apri cancelletto: sempre visibile, primo e grande.
         gateButton = new Button(this);
@@ -1065,6 +1080,19 @@ public class DoorbellActivity extends Activity {
                 || !DoorbellContract.isValidSessionId(sessionId)) {
             return;
         }
+        final int generation = ++liveGeneration;
+        setLiveDiagnostic("Video: avvio WebRTC");
+        main.postDelayed(() -> {
+            if (generation == liveGeneration && !liveConnected
+                    && !finishedCall && !isFinishing()
+                    && !isDestroyed()) {
+                setLiveDiagnostic("Video: timeout · "
+                        + liveDiagnostic);
+                onLiveFailed("timeout dopo 18 s ("
+                        + liveDiagnostic + ")");
+                jsCall("stop");
+            }
+        }, 18000);
         String base = HabixApi.baseUrl(this);
         String origin = base == null || base.isEmpty()
                 ? "https://habix.invalid/" : base + "/";
@@ -1128,6 +1156,14 @@ public class DoorbellActivity extends Activity {
         }
     }
 
+    private void setLiveDiagnostic(String text) {
+        liveDiagnostic = text;
+        if (diagnosticView != null) {
+            diagnosticView.setText(text);
+        }
+        Log.i(TAG, text);
+    }
+
     private void handleWebRtcEvent(String json) {
         if (finishedCall || isFinishing() || isDestroyed()) {
             return;
@@ -1139,7 +1175,15 @@ public class DoorbellActivity extends Activity {
             if (data == null) {
                 data = new JSONObject();
             }
-            if ("track".equals(type)) {
+            if ("diag".equals(type)) {
+                String stage = data.optString("stage", "");
+                String detail = data.optString("detail", "");
+                setLiveDiagnostic("Video: " + stage
+                        + (detail.isEmpty() ? "" : " · " + detail));
+                if (!liveConnected && !stage.isEmpty()) {
+                    setChip(chipVideo, "Video: " + stage, Ui.WARN);
+                }
+            } else if ("track".equals(type)) {
                 if ("video".equals(data.optString("kind", ""))) {
                     onLiveConnected();
                 } else if ("audio".equals(
@@ -1153,7 +1197,8 @@ public class DoorbellActivity extends Activity {
                     onLiveConnected();
                 } else if ("failed".equals(state)
                         || "disconnected".equals(state)) {
-                    onLiveFailed();
+                    onLiveFailed("connessione WebRTC " + state
+                            + " (" + liveDiagnostic + ")");
                 }
             } else if ("error".equals(type)) {
                 if ("talkback".equals(data.optString("where", ""))
@@ -1168,7 +1213,12 @@ public class DoorbellActivity extends Activity {
                             + "Puoi comunque aprire il " + gateLabel
                             + ".", Ui.WARN);
                 } else {
-                    onLiveFailed();
+                    String where = data.optString("where", "live");
+                    String message = data.optString("message", "");
+                    int status = data.optInt("status", 0);
+                    onLiveFailed(where
+                            + (status > 0 ? " HTTP " + status : "")
+                            + (message.isEmpty() ? "" : ": " + message));
                 }
             } else if ("mic".equals(type)) {
                 String state = data.optString("state", "");
@@ -1202,6 +1252,7 @@ public class DoorbellActivity extends Activity {
             return;
         }
         liveConnected = true;
+        setLiveDiagnostic("Video: live ricevuto");
         snapshotView.setVisibility(View.GONE);
         placeholderView.setVisibility(View.GONE);
         setChip(chipVideo, "Video live ✓", Ui.GREEN);
@@ -1213,24 +1264,30 @@ public class DoorbellActivity extends Activity {
     }
 
     private void onLiveFailed() {
+        onLiveFailed(liveDiagnostic);
+    }
+
+    private void onLiveFailed(String reason) {
         boolean wasConnected = liveConnected;
         liveConnected = false;
+        setLiveDiagnostic("Video non disponibile · " + reason);
         setChip(chipVideo, "Video non disponibile", Ui.RED);
         if (snapshotShown) {
             snapshotView.setVisibility(View.VISIBLE);
             placeholderView.setVisibility(View.GONE);
-            setStatus("Live non disponibile: resta lo snapshot "
-                    + "aggiornato. Riprova live o Apri HA.",
-                    Ui.WARN);
+            setStatus("Live non disponibile (" + reason
+                    + "): resta lo snapshot aggiornato. "
+                    + "Riprova live o Apri HA.", Ui.WARN);
         } else {
             placeholderView.setText(
                     "Live non disponibile.\n"
                             + "Riprova live o Apri HA.");
             placeholderView.setVisibility(View.VISIBLE);
             if (!wasConnected) {
-                setStatus("Live non disponibile: Riprova live "
-                        + "oppure Apri HA. Apri " + gateLabel
-                        + " resta disponibile.", Ui.WARN);
+                setStatus("Live non disponibile (" + reason
+                        + "): Riprova live oppure Apri HA. Apri "
+                        + gateLabel + " resta disponibile.",
+                        Ui.WARN);
             }
         }
     }
@@ -1264,174 +1321,138 @@ public class DoorbellActivity extends Activity {
     }
 
     private static final String DOORBELL_JS =
-            "var pc=null,webrtcId=null,since=0,micTrack=null,"
-            + "seq=0,cbs={},pollTimer=null,pendingIce=[];"
-            + "window.__habixCallback=function(id,status,body){"
-            + "var cb=cbs[id];delete cbs[id];if(cb)cb(status,body);};"
-            + "function req(method,path,body){return new Promise("
-            + "function(resolve){var id=++seq;"
-            + "cbs[id]=function(status,text){var json=null;"
-            + "try{json=JSON.parse(text);}catch(e){}"
-            + "resolve({status:status,json:json});};"
-            + "HabixBridge.request(id,method,path,"
-            + "body?JSON.stringify(body):'');});}"
-            + "function ev(type,data){try{HabixBridge.onEvent("
-            + "JSON.stringify({type:type,data:data||{}}));}"
-            + "catch(e){}}"
-            + "function base(){return '/api/habix_confirm/phone"
-            + "/doorbell/webrtc';}"
-            + "function waitIce(peer){return new Promise("
-            + "function(res){"
-            + "if(peer.iceGatheringState==='complete'){res();"
-            + "return;}var done=false;"
-            + "function fin(){if(!done){done=true;res();}}"
-            + "peer.addEventListener('icegatheringstatechange',"
-            + "function(){if(peer.iceGatheringState==='complete')"
-            + "fin();});setTimeout(fin,2500);});}"
-            + "async function applyMessages(peer,messages){"
-            + "var answer=null;"
-            + "for(var i=0;i<(messages||[]).length;i++){"
-            + "var m=messages[i];"
-            + "if(m.type==='answer'&&m.answer)answer=m.answer;"
-            + "else if(m.type==='candidate'&&m.candidate){"
-            + "try{await peer.addIceCandidate({"
-            + "candidate:m.candidate.candidate,"
-            + "sdpMid:m.candidate.sdpMid,"
-            + "sdpMLineIndex:m.candidate.sdpMLineIndex});}"
-            + "catch(e){}}"
-            + "else if(m.type==='error')"
-            + "throw new Error(m.message||'webrtc error');}"
-            + "return answer;}"
-            + "function sendCandidate(id,candidate){"
-            + "req('POST',base()+'/'+encodeURIComponent(id)"
-            + "+'/candidate',{candidate:{"
-            + "candidate:candidate.candidate,"
-            + "sdpMid:candidate.sdpMid,"
-            + "sdpMLineIndex:candidate.sdpMLineIndex}});}"
-            + "function pollMessages(peer,id){"
-            + "if(pollTimer)clearInterval(pollTimer);"
-            + "var polls=0;"
-            + "pollTimer=setInterval(async function(){"
-            + "polls++;"
-            + "if(polls>40||pc!==peer){clearInterval(pollTimer);"
-            + "return;}"
-            + "var r=await req('GET',base()+'/'"
-            + "+encodeURIComponent(id)+'/messages?since='+since,"
-            + "null);"
-            + "if(!r.json){return;}"
-            + "if(typeof r.json.next_since==='number')"
-            + "since=r.json.next_since;"
-            + "try{await applyMessages(peer,r.json.messages);}"
-            + "catch(e){}"
-            + "if(r.json.closed)clearInterval(pollTimer);"
-            + "},1500);}"
-            + "async function connect(talkback){"
-            + "var cfg=await req('GET',base()+'/config',null);"
-            + "if(cfg.status===501||(cfg.json&&"
-            + "cfg.json.webrtc_supported===false)){"
-            + "ev('error',{where:'config',status:501});"
-            + "throw new Error('webrtc not supported');}"
-            + "var conf=(cfg.json&&cfg.json.configuration)||{};"
-            + "var ice=(conf.iceServers&&conf.iceServers.length)"
-            + "?conf.iceServers:"
-            + "[{urls:['stun:stun.l.google.com:19302']}];"
-            + "var peer=new RTCPeerConnection({iceServers:ice,"
-            + "iceTransportPolicy:conf.iceTransportPolicy||'all'});"
-            + "var myId=null;pendingIce=[];"
-            + "peer.ontrack=function(e){var v=document."
-            + "getElementById('v');"
-            + "if(e.streams&&e.streams[0]&&"
-            + "v.srcObject!==e.streams[0])v.srcObject=e.streams[0];"
-            + "v.play().catch(function(){v.muted=true;"
-            + "v.play().catch(function(){});"
-            + "ev('autoplay-muted',{});});"
-            + "ev('track',{kind:e.track.kind});};"
-            + "peer.onconnectionstatechange=function(){"
-            + "if(pc===peer)ev('pc',{state:peer.connectionState});};"
-            + "peer.onicecandidate=function(e){"
-            + "if(!e.candidate)return;"
-            + "if(myId)sendCandidate(myId,e.candidate);"
-            + "else pendingIce.push(e.candidate);};"
-            + "peer.addTransceiver('video',{direction:'recvonly'});"
-            + "var audioTr=peer.addTransceiver('audio',"
-            + "{direction:talkback?'sendrecv':'recvonly'});"
-            + "if(talkback&&micTrack)"
-            + "await audioTr.sender.replaceTrack(micTrack);"
-            + "var offer=await peer.createOffer();"
-            + "await peer.setLocalDescription(offer);"
-            + "await waitIce(peer);"
-            + "var r=await req('POST',base()+'/offer',"
-            + "{session_id:SESSION,"
-            + "offer_sdp:peer.localDescription.sdp});"
-            + "if(r.status<200||r.status>=300||!r.json||"
-            + "!r.json.webrtc_session_id){"
-            + "peer.close();"
-            + "ev('error',{where:talkback?'talkback':'offer',"
-            + "status:r.status});"
-            + "throw new Error('offer '+r.status);}"
-            + "myId=r.json.webrtc_session_id;"
-            + "since=r.json.next_since||0;"
-            + "for(var i=0;i<pendingIce.length;i++)"
-            + "sendCandidate(myId,pendingIce[i]);"
-            + "pendingIce=[];"
-            + "var answer=r.json.answer||null;"
-            + "var fromMessages=await applyMessages(peer,"
-            + "r.json.messages);"
-            + "if(!answer)answer=fromMessages;"
-            + "var waits=0;"
-            + "while(!answer&&waits<30){"
-            + "waits++;"
-            + "await new Promise(function(res){"
-            + "setTimeout(res,1000);});"
-            + "var m=await req('GET',base()+'/'"
-            + "+encodeURIComponent(myId)+'/messages?since='"
-            + "+since,null);"
-            + "if(m.json){"
-            + "if(typeof m.json.next_since==='number')"
-            + "since=m.json.next_since;"
-            + "answer=await applyMessages(peer,m.json.messages);"
-            + "if(m.json.closed)break;}}"
-            + "if(!answer){peer.close();"
-            + "ev('error',{where:talkback?'talkback':'offer',"
-            + "status:0});throw new Error('answer timeout');}"
-            + "await peer.setRemoteDescription("
-            + "{type:'answer',sdp:answer});"
-            + "var oldPc=pc,oldId=webrtcId;"
-            + "pc=peer;webrtcId=myId;"
-            + "if(oldPc&&oldPc!==peer)oldPc.close();"
-            + "if(oldId&&oldId!==myId)req('POST',base()+'/'"
-            + "+encodeURIComponent(oldId)+'/close',{});"
-            + "pollMessages(peer,myId);"
+            "var pc=null,webrtcId=null,since=0,micTrack=null,seq=0,cbs={},pollTimer=null;"
+            + "window.__habixCallback=function(id,status,body){var cb=cbs[id];delete cbs[id];if(cb)cb(status,body);};"
+            + "function req(method,path,body){return new Promise(function(resolve){var id=++seq;cbs[id]=function(status,text){var json=null;try{json=JSON.parse(text);}catch(e){}resolve({status:status,json:json,text:text});};HabixBridge.request(id,method,path,body?JSON.stringify(body):'');});}"
+            + "function ev(type,data){try{HabixBridge.onEvent(JSON.stringify({type:type,data:data||{}}));}catch(e){}}"
+            + "function diag(stage,detail){ev('diag',{stage:stage,detail:detail||''});}"
+            + "function base(){return '/api/habix_confirm/phone/doorbell/webrtc';}"
+            + "function errText(r){return (r&&r.json&&(r.json.error||r.json.message||r.json.code))||('HTTP '+(r?r.status:0));}"
+            + "async function addRemote(peer,state,candidate){"
+            + "  if(!candidate||!candidate.candidate)return;"
+            + "  if(!state.remoteReady){state.remoteIce.push(candidate);diag('ICE remoto in coda',state.remoteIce.length+' candidati');return;}"
+            + "  try{await peer.addIceCandidate({candidate:candidate.candidate,sdpMid:candidate.sdpMid,sdpMLineIndex:candidate.sdpMLineIndex});state.remoteAdded++;diag('ICE remoto',state.remoteAdded+' applicati');}"
+            + "  catch(e){state.remoteFailed++;diag('ICE remoto rifiutato',String(e));}"
             + "}"
-            + "async function start(){"
-            + "ev('state',{state:'connecting'});"
-            + "await connect(false);"
-            + "if(AUTO_MIC)enableMic();}"
+            + "async function applyMessages(peer,state,messages){"
+            + "  var answer=null;"
+            + "  for(var i=0;i<(messages||[]).length;i++){"
+            + "    var m=messages[i];"
+            + "    if(m.type==='answer'&&m.answer){answer=m.answer;diag('answer ricevuta','attendo applicazione');}"
+            + "    else if(m.type==='candidate'&&m.candidate){await addRemote(peer,state,m.candidate);}"
+            + "    else if(m.type==='error'){throw new Error((m.code?m.code+': ':'')+(m.message||'errore WebRTC camera'));}"
+            + "  }"
+            + "  return answer;"
+            + "}"
+            + "async function setAnswer(peer,state,answer){"
+            + "  await peer.setRemoteDescription({type:'answer',sdp:answer});"
+            + "  state.remoteReady=true;"
+            + "  diag('answer applicata',state.remoteIce.length+' ICE in coda');"
+            + "  var queued=state.remoteIce;state.remoteIce=[];"
+            + "  for(var i=0;i<queued.length;i++)await addRemote(peer,state,queued[i]);"
+            + "}"
+            + "function sendCandidate(state,id,candidate){"
+            + "  state.localSent++;"
+            + "  req('POST',base()+'/'+encodeURIComponent(id)+'/candidate',{candidate:{candidate:candidate.candidate,sdpMid:candidate.sdpMid,sdpMLineIndex:candidate.sdpMLineIndex}}).then(function(r){"
+            + "    if(r.status<200||r.status>=300){state.localFailed++;diag('ICE locale rifiutato',errText(r));}"
+            + "    else diag('ICE locale inviato',state.localSent+' candidati');"
+            + "  });"
+            + "}"
+            + "function pollMessages(peer,state,id){"
+            + "  if(pollTimer)clearInterval(pollTimer);"
+            + "  var polls=0;"
+            + "  pollTimer=setInterval(async function(){"
+            + "    polls++;"
+            + "    if(polls>80||pc!==peer){clearInterval(pollTimer);return;}"
+            + "    var r=await req('GET',base()+'/'+encodeURIComponent(id)+'/messages?since='+since,null);"
+            + "    if(r.status<200||r.status>=300||!r.json){diag('polling signaling fallito',errText(r));return;}"
+            + "    if(typeof r.json.next_since==='number')since=r.json.next_since;"
+            + "    try{await applyMessages(peer,state,r.json.messages);}"
+            + "    catch(e){ev('error',{where:'signaling',message:String(e)});clearInterval(pollTimer);}"
+            + "    if(r.json.closed)clearInterval(pollTimer);"
+            + "  },700);"
+            + "}"
+            + "async function connect(talkback){"
+            + "  diag('config ICE','richiesta a Home Assistant');"
+            + "  var cfg=await req('GET',base()+'/config',null);"
+            + "  if(cfg.status<200||cfg.status>=300||!cfg.json){ev('error',{where:'config',status:cfg.status,message:errText(cfg)});throw new Error('config '+errText(cfg));}"
+            + "  if(cfg.json.webrtc_supported===false){ev('error',{where:'config',status:501,message:'camera senza WebRTC'});throw new Error('webrtc not supported');}"
+            + "  var conf=cfg.json.configuration||{};"
+            + "  var ice=(conf.iceServers&&conf.iceServers.length)?conf.iceServers:[{urls:['stun:stun.l.google.com:19302']}];"
+            + "  var schemes=[];"
+            + "  ice.forEach(function(s){(Array.isArray(s.urls)?s.urls:[s.urls]).forEach(function(u){if(u)schemes.push(String(u).split(':')[0]);});});"
+            + "  diag('config ICE',ice.length+' server ('+schemes.join(',')+')');"
+            + "  var peer=new RTCPeerConnection({iceServers:ice,iceTransportPolicy:conf.iceTransportPolicy||'all',bundlePolicy:'max-bundle'});"
+            + "  var state={remoteReady:false,remoteIce:[],remoteAdded:0,remoteFailed:0,localSent:0,localFailed:0,pendingIce:[]};"
+            + "  var myId=null;"
+            + "  var video=document.getElementById('v');"
+            + "  video.onloadedmetadata=function(){diag('frame video',video.videoWidth+'x'+video.videoHeight);ev('track',{kind:'video'});};"
+            + "  video.onplaying=function(){diag('video in riproduzione','');ev('track',{kind:'video'});};"
+            + "  peer.ontrack=function(e){"
+            + "    diag('track ricevuta',e.track.kind);"
+            + "    if(e.streams&&e.streams[0]&&video.srcObject!==e.streams[0])video.srcObject=e.streams[0];"
+            + "    else if(!video.srcObject){var stream=new MediaStream();stream.addTrack(e.track);video.srcObject=stream;}"
+            + "    video.play().catch(function(){video.muted=true;video.play().catch(function(){});ev('autoplay-muted',{});});"
+            + "    ev('track',{kind:e.track.kind});"
+            + "  };"
+            + "  peer.onconnectionstatechange=function(){diag('connessione',peer.connectionState);if(pc===peer)ev('pc',{state:peer.connectionState});};"
+            + "  peer.oniceconnectionstatechange=function(){diag('ICE',peer.iceConnectionState);if(peer.iceConnectionState==='failed'&&pc===peer)ev('pc',{state:'failed'});};"
+            + "  peer.onicegatheringstatechange=function(){diag('raccolta ICE locale',peer.iceGatheringState);};"
+            + "  peer.onsignalingstatechange=function(){diag('signaling',peer.signalingState);};"
+            + "  peer.onicecandidate=function(e){"
+            + "    if(!e.candidate){diag('ICE locale completo',state.localSent+' inviati');return;}"
+            + "    if(myId)sendCandidate(state,myId,e.candidate);else state.pendingIce.push(e.candidate);"
+            + "  };"
+            + "  peer.addTransceiver('video',{direction:'recvonly'});"
+            + "  var audioTr=peer.addTransceiver('audio',{direction:talkback?'sendrecv':'recvonly'});"
+            + "  if(talkback&&micTrack)await audioTr.sender.replaceTrack(micTrack);"
+            + "  var offer=await peer.createOffer();"
+            + "  await peer.setLocalDescription(offer);"
+            + "  diag('offer inviata','attendo sessione camera');"
+            + "  var r=await req('POST',base()+'/offer',{session_id:SESSION,offer_sdp:peer.localDescription.sdp});"
+            + "  if(r.status<200||r.status>=300||!r.json||!r.json.webrtc_session_id){"
+            + "    peer.close();ev('error',{where:talkback?'talkback':'offer',status:r.status,message:errText(r)});throw new Error('offer '+errText(r));"
+            + "  }"
+            + "  myId=r.json.webrtc_session_id;"
+            + "  since=r.json.next_since||0;"
+            + "  diag('sessione camera',r.json.state||'pending');"
+            + "  for(var i=0;i<state.pendingIce.length;i++)sendCandidate(state,myId,state.pendingIce[i]);"
+            + "  state.pendingIce=[];"
+            + "  var answer=r.json.answer||null;"
+            + "  var fromMessages=await applyMessages(peer,state,r.json.messages);"
+            + "  if(!answer)answer=fromMessages;"
+            + "  var waits=0;"
+            + "  while(!answer&&waits<40){"
+            + "    waits++;"
+            + "    await new Promise(function(res){setTimeout(res,500);});"
+            + "    var m=await req('GET',base()+'/'+encodeURIComponent(myId)+'/messages?since='+since,null);"
+            + "    if(m.status<200||m.status>=300||!m.json){diag('attesa answer',errText(m));continue;}"
+            + "    if(typeof m.json.next_since==='number')since=m.json.next_since;"
+            + "    if(m.json.diagnostics)diag('attesa answer','handler '+m.json.diagnostics.handler_state+', ICE remoti '+m.json.diagnostics.remote_candidates);"
+            + "    answer=await applyMessages(peer,state,m.json.messages);"
+            + "    if(m.json.closed)break;"
+            + "  }"
+            + "  if(!answer){peer.close();ev('error',{where:talkback?'talkback':'offer',status:0,message:'answer non ricevuta entro 20 s'});throw new Error('answer timeout');}"
+            + "  await setAnswer(peer,state,answer);"
+            + "  var oldPc=pc,oldId=webrtcId;"
+            + "  pc=peer;webrtcId=myId;"
+            + "  if(oldPc&&oldPc!==peer)oldPc.close();"
+            + "  if(oldId&&oldId!==myId)req('POST',base()+'/'+encodeURIComponent(oldId)+'/close',{});"
+            + "  pollMessages(peer,state,myId);"
+            + "  diag('ICE in verifica','attendo frame video');"
+            + "}"
+            + "async function start(){diag('avvio','');await connect(false);if(AUTO_MIC)enableMic();}"
             + "async function enableMic(){"
-            + "try{"
-            + "var stream=await navigator.mediaDevices."
-            + "getUserMedia({audio:{echoCancellation:true,"
-            + "noiseSuppression:true,autoGainControl:true},"
-            + "video:false});"
-            + "micTrack=stream.getAudioTracks()[0];"
-            + "await connect(true);"
-            + "ev('mic',{state:'on'});"
-            + "}catch(e){ev('error',{where:'mic',"
-            + "message:String(e)});}}"
-            + "function setMuted(muted){"
-            + "if(micTrack)micTrack.enabled=!muted;"
-            + "ev('mic',{state:muted?'muted':'unmuted'});}"
-            + "function unmuteVideo(){var v=document."
-            + "getElementById('v');v.muted=false;"
-            + "v.play().catch(function(){});}"
-            + "function stop(){"
-            + "if(pollTimer)clearInterval(pollTimer);"
-            + "if(webrtcId)req('POST',base()+'/'"
-            + "+encodeURIComponent(webrtcId)+'/close',{});"
-            + "if(micTrack)micTrack.stop();"
-            + "if(pc)pc.close();pc=null;webrtcId=null;}"
-            + "window.HabixDoorbell={enableMic:enableMic,"
-            + "setMuted:setMuted,unmuteVideo:unmuteVideo,stop:stop};"
-            + "start().catch(function(e){"
-            + "ev('error',{where:'start',message:String(e)});});";
+            + "  try{"
+            + "    var stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});"
+            + "    micTrack=stream.getAudioTracks()[0];"
+            + "    await connect(true);"
+            + "    ev('mic',{state:'on'});"
+            + "  }catch(e){ev('error',{where:'mic',message:String(e)});}"
+            + "}"
+            + "function setMuted(muted){if(micTrack)micTrack.enabled=!muted;ev('mic',{state:muted?'muted':'unmuted'});}"
+            + "function unmuteVideo(){var v=document.getElementById('v');v.muted=false;v.play().catch(function(){});}"
+            + "function stop(){if(pollTimer)clearInterval(pollTimer);if(webrtcId)req('POST',base()+'/'+encodeURIComponent(webrtcId)+'/close',{});if(micTrack)micTrack.stop();if(pc)pc.close();pc=null;webrtcId=null;}"
+            + "window.HabixDoorbell={enableMic:enableMic,setMuted:setMuted,unmuteVideo:unmuteVideo,stop:stop};"
+            + "start().catch(function(e){ev('error',{where:'start',message:String(e)});});";
 }

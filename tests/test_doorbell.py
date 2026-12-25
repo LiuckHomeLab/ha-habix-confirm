@@ -498,6 +498,54 @@ async def main():
         "offer", "candidate", "close"]
     assert provider_calls[0][1] is provider_camera
 
+    # --- Regressione BTicino: offer non deve bloccare i candidati.
+    # La camera produce l'answer solo dopo aver ricevuto un
+    # candidato locale: se POST /offer attendesse l'answer, l'app
+    # non conoscerebbe webrtc_session_id e resterebbe in connessione.
+    class DelayedCamera(FakeCamera):
+        def __init__(self):
+            super().__init__()
+            self.candidate_seen = asyncio.Event()
+            self.send_message = None
+
+        async def async_handle_async_webrtc_offer(
+                self, offer_sdp, session_id, send_message):
+            self.send_message = send_message
+            await self.candidate_seen.wait()
+            send_message(types.SimpleNamespace(
+                answer="v=0 delayed-answer"))
+
+        async def async_on_webrtc_candidate(self, session_id, candidate):
+            await super().async_on_webrtc_candidate(session_id, candidate)
+            self.candidate_seen.set()
+
+    delayed_camera = DelayedCamera()
+    delayed_camera.webrtc_provider = None
+    hass.data["camera"] = Component(
+        {"camera.citofono": delayed_camera})
+    delayed_offer = await asyncio.wait_for(
+        manager.async_webrtc_offer(
+            fourth["session"]["session_id"], "dev-1", "user-anna",
+            "v=0 offer"),
+        timeout=1)
+    assert delayed_offer["state"] == "pending"
+    assert delayed_offer["answer"] is None
+    assert delayed_offer["diagnostics"]["answer_received"] is False
+    delayed_id = delayed_offer["webrtc_session_id"]
+    candidate_result = await manager.async_webrtc_candidate(
+        delayed_id, "dev-1", "user-anna",
+        {"candidate": "candidate:4 1 udp 1 192.0.2.4 5003 typ host",
+         "sdpMid": "0", "sdpMLineIndex": 0})
+    assert candidate_result["diagnostics"]["local_candidates"] == 1
+    await asyncio.sleep(0.05)
+    delayed_messages = manager.webrtc_messages(
+        delayed_id, "dev-1", "user-anna")
+    assert [m["type"] for m in delayed_messages["messages"]] == [
+        "answer"]
+    assert delayed_messages["diagnostics"]["answer_received"] is True
+    assert manager.webrtc_close(
+        delayed_id, "dev-1", "user-anna")["closed"]
+
     # --- Credenziale da percorso file (consigliata).
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "firebase.json"

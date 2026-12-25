@@ -38,6 +38,7 @@ import json
 import logging
 import re
 import time
+import types
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -1360,14 +1361,19 @@ class DoorbellManager:
 
     async def async_webrtc_offer(
             self, session_id: Any, device_id: str, user_id: str,
-            offer_sdp: Any, wait_seconds: float = 12.0,
+            offer_sdp: Any, wait_seconds: float = 0.0,
     ) -> dict[str, Any]:
-        """Inoltra l'offer SDP alla camera; attende l'answer.
+        """Avvia l'offer SDP e restituisce subito la sessione.
 
-        Ritorna subito answer+candidati già arrivati; i successivi
-        si leggono in polling da ``async_webrtc_messages``. Se
-        l'answer non arriva entro l'attesa, stato ``pending`` e
-        l'app continua il polling (mai un falso errore).
+        Come il websocket HA, l'app deve ricevere subito
+        ``webrtc_session_id`` per poter inviare i candidati ICE
+        locali mentre la camera sta ancora producendo l'answer.
+        Bloccare questa risposta fino all'answer (vecchio
+        comportamento) ritardava i candidati di oltre 12 s e con
+        BTicino/Netatmo la negoziazione restava in connessione.
+        Answer/candidati/errori arrivano in polling da
+        ``webrtc_messages``; ``wait_seconds`` resta solo per test e
+        chiamanti interni che vogliono attendere l'answer.
         """
         self._require_authorized(user_id)
         session = self._require_session(session_id)
@@ -1404,31 +1410,14 @@ class DoorbellManager:
             "entity_id": entity_id, "messages": [], "seq": 0,
             "closed": False, "created_at": int(self._now()),
             "answer_event": asyncio.Event(),
+            "handler_started": asyncio.Event(),
+            "handler_state": "starting",
+            "handler_task": None,
+            "answer_count": 0, "remote_candidate_count": 0,
+            "local_candidate_count": 0, "error_count": 0,
+            "last_error_code": None, "last_error_message": None,
         }
         self._webrtc[webrtc_id] = entry
-
-        def send_message(message: Any) -> None:
-            self._webrtc_incoming(entry, message)
-
-        try:
-            if callable(provider_handler):
-                result = provider_handler(
-                    entity, offer_sdp, webrtc_id, send_message)
-            else:
-                result = handler(offer_sdp, webrtc_id, send_message)
-            if inspect.isawaitable(result):
-                await asyncio.wait_for(result, timeout=wait_seconds + 5)
-        except DoorbellError:
-            raise
-        except Exception as err:  # noqa: BLE001
-            self._close_webrtc(webrtc_id)
-            _LOGGER.warning(
-                "Habix Citofono: offer WebRTC fallita (%s)",
-                type(err).__name__)
-            raise DoorbellError(
-                503, "Video citofono non disponibile: la camera non "
-                "ha accettato la connessione WebRTC.",
-                "webrtc_offer_failed") from err
         # Risposta alla chiamata: gli altri telefoni lo vedono in
         # sessione, la suonata resta attiva finché non si apre/rifiuta.
         if not any(e["device_id"] == device_id
@@ -1436,7 +1425,18 @@ class DoorbellManager:
             session.setdefault("answered_by", []).append(
                 {"device_id": device_id, "user_id": user_id,
                  "at": int(self._now())})
-        if not entry["answer_event"].is_set():
+        _LOGGER.info(
+            "Habix Citofono: offer WebRTC avviata entity=%s "
+            "provider=%s offer_bytes=%d", entity_id,
+            bool(callable(provider_handler)), len(offer_sdp))
+        entry["handler_task"] = asyncio.create_task(
+            self._async_run_webrtc_offer(
+                entry, entity, provider_handler, handler, offer_sdp))
+        # Lascia partire l'handler (registrazione sessione camera)
+        # senza attendere answer: l'app riceve subito l'id e puo'
+        # inviare i candidati locali in parallelo.
+        await asyncio.sleep(0)
+        if wait_seconds > 0 and not entry["answer_event"].is_set():
             try:
                 await asyncio.wait_for(
                     entry["answer_event"].wait(), timeout=wait_seconds)
@@ -1446,7 +1446,7 @@ class DoorbellManager:
         error = next((m for m in messages if m["type"] == "error"), None)
         answer = next(
             (m for m in messages if m["type"] == "answer"), None)
-        if error and not answer:
+        if wait_seconds > 0 and error and not answer:
             self._close_webrtc(webrtc_id)
             raise DoorbellError(
                 503, "Video citofono non disponibile: "
@@ -1459,6 +1459,59 @@ class DoorbellManager:
             "answer": answer["answer"] if answer else None,
             "messages": messages,
             "next_since": entry["seq"],
+            "diagnostics": self._webrtc_diagnostics(entry),
+        }
+
+    async def _async_run_webrtc_offer(
+            self, entry: dict[str, Any], entity: Any,
+            provider_handler: Any, handler: Any,
+            offer_sdp: str) -> None:
+        """Esegue l'handler camera fuori dalla richiesta HTTP."""
+        def send_message(message: Any) -> None:
+            self._webrtc_incoming(entry, message)
+
+        entry["handler_state"] = "running"
+        entry["handler_started"].set()
+        try:
+            if callable(provider_handler):
+                result = provider_handler(
+                    entity, offer_sdp, entry["webrtc_session_id"],
+                    send_message)
+            else:
+                result = handler(
+                    offer_sdp, entry["webrtc_session_id"], send_message)
+            if inspect.isawaitable(result):
+                await result
+            entry["handler_state"] = "done"
+            _LOGGER.info(
+                "Habix Citofono: handler WebRTC terminato "
+                "answers=%d remote_candidates=%d errors=%d",
+                entry["answer_count"],
+                entry["remote_candidate_count"], entry["error_count"])
+        except asyncio.CancelledError:
+            entry["handler_state"] = "cancelled"
+            raise
+        except Exception as err:  # noqa: BLE001
+            entry["handler_state"] = "error"
+            _LOGGER.warning(
+                "Habix Citofono: offer WebRTC fallita (%s)",
+                type(err).__name__)
+            self._webrtc_incoming(entry, types.SimpleNamespace(
+                code="webrtc_offer_failed",
+                message="la camera non ha accettato la connessione "
+                        f"WebRTC ({type(err).__name__})"))
+
+    @staticmethod
+    def _webrtc_diagnostics(entry: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "handler_state": entry.get("handler_state"),
+            "answer_received": bool(entry.get("answer_count")),
+            "remote_candidates": entry.get(
+                "remote_candidate_count", 0),
+            "local_candidates": entry.get("local_candidate_count", 0),
+            "errors": entry.get("error_count", 0),
+            "last_error_code": entry.get("last_error_code"),
+            "last_error_message": entry.get("last_error_message"),
         }
 
     def _webrtc_incoming(
@@ -1481,6 +1534,21 @@ class DoorbellManager:
                        "message": str(getattr(message, "message", ""))}
         if payload is None:
             return
+        if payload["type"] == "answer":
+            entry["answer_count"] = entry.get("answer_count", 0) + 1
+        elif payload["type"] == "candidate":
+            entry["remote_candidate_count"] = entry.get(
+                "remote_candidate_count", 0) + 1
+        elif payload["type"] == "error":
+            entry["error_count"] = entry.get("error_count", 0) + 1
+            entry["last_error_code"] = payload.get("code")
+            entry["last_error_message"] = payload.get("message")
+        _LOGGER.info(
+            "Habix Citofono: messaggio WebRTC camera type=%s "
+            "answers=%d remote_candidates=%d errors=%d",
+            payload["type"], entry.get("answer_count", 0),
+            entry.get("remote_candidate_count", 0),
+            entry.get("error_count", 0))
         entry["seq"] += 1
         payload["seq"] = entry["seq"]
         entry["messages"].append(payload)
@@ -1517,6 +1585,7 @@ class DoorbellManager:
             "messages": [m for m in entry["messages"]
                          if m["seq"] > since_seq],
             "next_since": entry["seq"],
+            "diagnostics": self._webrtc_diagnostics(entry),
         }
 
     async def async_webrtc_candidate(
@@ -1528,6 +1597,16 @@ class DoorbellManager:
             raise DoorbellError(
                 409, "Sessione video chiusa.", "webrtc_session_closed")
         parsed = _parse_candidate(candidate)
+        # L'app invia candidati appena riceve l'id, come il
+        # frontend HA: attendi solo che l'handler camera sia
+        # partito/abbia registrato la sessione, non l'answer.
+        try:
+            await asyncio.wait_for(
+                entry["handler_started"].wait(), timeout=2)
+        except asyncio.TimeoutError:
+            _LOGGER.warning(
+                "Habix Citofono: candidato locale prima dell'avvio "
+                "handler WebRTC; inoltro comunque")
         _, entity = self._camera_entity()
         provider = getattr(entity, "webrtc_provider", None)
         provider_method = getattr(
@@ -1547,6 +1626,14 @@ class DoorbellManager:
                                 _make_ice_candidate(parsed))
             if inspect.isawaitable(result):
                 await result
+            entry["local_candidate_count"] = entry.get(
+                "local_candidate_count", 0) + 1
+            _LOGGER.info(
+                "Habix Citofono: candidato ICE locale inoltrato "
+                "count=%d answers=%d remote_candidates=%d",
+                entry["local_candidate_count"],
+                entry.get("answer_count", 0),
+                entry.get("remote_candidate_count", 0))
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning(
                 "Habix Citofono: candidato ICE rifiutato (%s)",
@@ -1554,7 +1641,8 @@ class DoorbellManager:
             raise DoorbellError(
                 503, "Candidato video rifiutato dalla camera.",
                 "webrtc_candidate_failed") from err
-        return {"ok": True}
+        return {"ok": True,
+                "diagnostics": self._webrtc_diagnostics(entry)}
 
     def webrtc_close(
             self, webrtc_session_id: Any, device_id: str,
@@ -1568,6 +1656,9 @@ class DoorbellManager:
         if not entry or entry["closed"]:
             return
         entry["closed"] = True
+        task = entry.get("handler_task")
+        if task is not None and not task.done():
+            task.cancel()
         entity = self._entity_object(entry["entity_id"])
         provider = getattr(entity, "webrtc_provider", None)
         closers = [getattr(provider, "close_webrtc_session", None),
