@@ -609,7 +609,8 @@ public class DoorbellActivity extends Activity {
         if ("opened_elsewhere".equals(state)) {
             message = "Cancelletto aperto da un altro telefono.";
         } else if ("answered_elsewhere".equals(state)) {
-            message = "Risposto da un altro telefono.";
+            message = "Risposto dal posto interno o da un altro "
+                    + "dispositivo.";
         } else if ("expired".equals(state)) {
             message = "Chiamata terminata: nessuno ha risposto.";
         } else if ("rejected".equals(state)) {

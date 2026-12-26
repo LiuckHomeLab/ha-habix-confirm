@@ -30,9 +30,11 @@ from homeassistant.helpers import selector
 from .const import DOMAIN
 from .doorbell import (
     DEFAULT_SESSION_TTL_SECONDS, MAX_SESSION_TTL_SECONDS,
-    MIN_SESSION_TTL_SECONDS, OPT_DOORBELL_AUTHORIZED_USERS,
+    MIN_SESSION_TTL_SECONDS, OPT_DOORBELL_ANSWERED_STATES,
+    OPT_DOORBELL_AUTHORIZED_USERS,
     OPT_DOORBELL_CAMERA_ENTITY, OPT_DOORBELL_ENABLED,
     OPT_DOORBELL_EVENT_ENTITY, OPT_DOORBELL_LOCK_ENTITY,
+    OPT_DOORBELL_MISSED_STATES, OPT_DOORBELL_OUTCOME_ENTITY,
     OPT_DOORBELL_REJECT_SERVICE, OPT_DOORBELL_RING_EVENT_TYPES,
     OPT_DOORBELL_SESSION_TTL, OPT_DOORBELL_SNAPSHOT_ENTITY,
     OPT_FIREBASE_PROJECT_ID, OPT_FIREBASE_SA_JSON,
@@ -81,6 +83,8 @@ def _schema(
     )] = selector.BooleanSelector()
     for key, domains in (
             (OPT_DOORBELL_EVENT_ENTITY, ["event", "binary_sensor"]),
+            (OPT_DOORBELL_OUTCOME_ENTITY,
+             ["sensor", "event", "binary_sensor"]),
             (OPT_DOORBELL_CAMERA_ENTITY, "camera"),
             (OPT_DOORBELL_SNAPSHOT_ENTITY, ["camera", "image"]),
             (OPT_DOORBELL_LOCK_ENTITY, "lock")):
@@ -88,10 +92,14 @@ def _schema(
         fields[marker] = sel
     for key in (OPT_DOORBELL_REJECT_SERVICE,
                 OPT_DOORBELL_RING_EVENT_TYPES,
+                OPT_DOORBELL_ANSWERED_STATES,
+                OPT_DOORBELL_MISSED_STATES,
                 OPT_FIREBASE_PROJECT_ID, OPT_FIREBASE_SA_PATH):
         marker, sel = _text_field(current, key)
         value = current.get(key)
-        if key == OPT_DOORBELL_RING_EVENT_TYPES \
+        if key in (OPT_DOORBELL_RING_EVENT_TYPES,
+                   OPT_DOORBELL_ANSWERED_STATES,
+                   OPT_DOORBELL_MISSED_STATES) \
                 and isinstance(value, list):
             marker = vol.Optional(
                 key, description={

@@ -11,11 +11,14 @@
             "user": {
                 "data": {
                     "alarm_entity": "Allarme (widget Casa)",
+                    "doorbell_answered_states": "Citofono: stati \"risposto altrove\" (opzionale, separati da virgola; vuoto = accepted_call, answered_elsewhere)",
                     "doorbell_authorized_users": "Citofono: utenti autorizzati (vuoto = tutti i telefoni abbinati)",
                     "doorbell_camera_entity": "Citofono: camera (video)",
                     "doorbell_enabled": "Citofono attivo",
                     "doorbell_event_entity": "Citofono: entit\u00e0 suonata (evento o sensore)",
                     "doorbell_lock_entity": "Citofono: serratura da aprire",
+                    "doorbell_missed_states": "Citofono: stati \"chiamata persa\" (opzionale, separati da virgola; vuoto = missed_call)",
+                    "doorbell_outcome_entity": "Citofono: entit\u00e0 esito chiamata (opzionale; vuoto = sensore ultimo evento sullo stesso dispositivo, se presente)",
                     "doorbell_reject_service": "Citofono: servizio rifiuto (opzionale, es. script.rifiuta_citofono)",
                     "doorbell_ring_event_types": "Citofono: tipi evento suonata (opzionale, separati da virgola)",
                     "doorbell_session_ttl_seconds": "Citofono: durata chiamata (secondi)",
@@ -25,7 +28,7 @@
                     "firebase_service_account_path": "Firebase: percorso file JSON service account (consigliato)",
                     "garage_cover_entity": "Basculante / garage (widget Casa)"
                 },
-                "description": "Conferma identit\u00e0 dal telefono (impronta o PIN del telefono), per allarme, Key Vault e automazioni.\n\nWidget \u00abCasa\u00bb: entit\u00e0 mostrate nell'app Habix Home. Opzionali.\n\nCitofono (opzionale): se attivi, la suonata dell'entit\u00e0 evento scelta manda una chiamata push ai telefoni abbinati degli utenti autorizzati (vuoto = tutti gli utenti con telefono abbinato), con snapshot, video WebRTC se la camera lo supporta in Home Assistant e apertura serratura. Per le push serve un progetto Firebase: indica il percorso del file JSON service account nella cartella di configurazione (consigliato) oppure incolla il contenuto JSON. La credenziale resta solo in Home Assistant e non viene mai mostrata di nuovo.",
+                "description": "Conferma identit\u00e0 dal telefono (impronta o PIN del telefono), per allarme, Key Vault e automazioni.\n\nWidget \u00abCasa\u00bb: entit\u00e0 mostrate nell'app Habix Home. Opzionali.\n\nCitofono (opzionale): se attivi, la suonata dell'entit\u00e0 evento scelta manda una chiamata push ai telefoni abbinati degli utenti autorizzati (vuoto = tutti gli utenti con telefono abbinato), con snapshot, video WebRTC se la camera lo supporta in Home Assistant e apertura serratura. Per le push serve un progetto Firebase: indica il percorso del file JSON service account nella cartella di configurazione (consigliato) oppure incolla il contenuto JSON. La credenziale resta solo in Home Assistant e non viene mai mostrata di nuovo.\n\nEsito esterno: se l\u2019entit\u00e0 esito (o il sensore ultimo evento sullo stesso dispositivo) segnala risposta dal posto interno o da un altro dispositivo, lo squillo sul telefono si chiude senza notifica di chiamata persa.",
                 "title": "Habix Confirm"
             }
         }
@@ -39,11 +42,14 @@
             "init": {
                 "data": {
                     "alarm_entity": "Allarme (widget Casa)",
+                    "doorbell_answered_states": "Citofono: stati \"risposto altrove\" (opzionale, separati da virgola; vuoto = accepted_call, answered_elsewhere)",
                     "doorbell_authorized_users": "Citofono: utenti autorizzati (vuoto = tutti i telefoni abbinati)",
                     "doorbell_camera_entity": "Citofono: camera (video)",
                     "doorbell_enabled": "Citofono attivo",
                     "doorbell_event_entity": "Citofono: entit\u00e0 suonata (evento o sensore)",
                     "doorbell_lock_entity": "Citofono: serratura da aprire",
+                    "doorbell_missed_states": "Citofono: stati \"chiamata persa\" (opzionale, separati da virgola; vuoto = missed_call)",
+                    "doorbell_outcome_entity": "Citofono: entit\u00e0 esito chiamata (opzionale; vuoto = sensore ultimo evento sullo stesso dispositivo, se presente)",
                     "doorbell_reject_service": "Citofono: servizio rifiuto (opzionale, es. script.rifiuta_citofono)",
                     "doorbell_ring_event_types": "Citofono: tipi evento suonata (opzionale, separati da virgola)",
                     "doorbell_session_ttl_seconds": "Citofono: durata chiamata (secondi)",
@@ -54,7 +60,7 @@
                     "firebase_service_account_path": "Firebase: percorso file JSON service account (consigliato)",
                     "garage_cover_entity": "Basculante / garage (widget Casa)"
                 },
-                "description": "Widget \u00abCasa\u00bb: entit\u00e0 mostrate nell'app Habix Home, cambiabili anche dal pannello Habix Confirm (solo amministratore). Campo vuoto = non configurato.\n\nCitofono: suonata, camera, snapshot e serratura generiche; utenti autorizzati vuoto = tutti gli utenti con telefono abbinato. Firebase: percorso file JSON service account (consigliato) oppure contenuto JSON. Il contenuto JSON \u00e8 write-only: vuoto conserva quello salvato, usa la casella dedicata per rimuoverlo. La credenziale resta solo in Home Assistant e non viene mai mostrata di nuovo.",
+                "description": "Widget \u00abCasa\u00bb: entit\u00e0 mostrate nell'app Habix Home, cambiabili anche dal pannello Habix Confirm (solo amministratore). Campo vuoto = non configurato.\n\nCitofono: suonata, camera, snapshot e serratura generiche; utenti autorizzati vuoto = tutti gli utenti con telefono abbinato. Firebase: percorso file JSON service account (consigliato) oppure contenuto JSON. Il contenuto JSON \u00e8 write-only: vuoto conserva quello salvato, usa la casella dedicata per rimuoverlo. La credenziale resta solo in Home Assistant e non viene mai mostrata di nuovo.\n\nEsito esterno: se l\u2019entit\u00e0 esito (o il sensore ultimo evento sullo stesso dispositivo) segnala risposta dal posto interno o da un altro dispositivo, lo squillo sul telefono si chiude senza notifica di chiamata persa.",
                 "title": "Widget Casa e Citofono"
             }
         }

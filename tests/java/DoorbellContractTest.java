@@ -87,6 +87,8 @@ public final class DoorbellContractTest {
                 "expired");
         isTrue(DoorbellContract.isTerminalState("rejected"),
                 "rejected");
+        isTrue(DoorbellContract.isTerminalState(
+                "answered_elsewhere"), "answered_elsewhere");
         isTrue(!DoorbellContract.isTerminalState("ringing"),
                 "ringing non terminale");
         isTrue(!DoorbellContract.isTerminalState("answered"),
@@ -100,6 +102,10 @@ public final class DoorbellContractTest {
         eq("rejected",
                 DoorbellContract.updateStateFromFcmData(update),
                 "update rejected");
+        update.put("state", "answered_elsewhere");
+        eq("answered_elsewhere",
+                DoorbellContract.updateStateFromFcmData(update),
+                "update answered_elsewhere");
         eq(null, DoorbellContract.sessionIdFromFcmData(update),
                 "update non e' una suonata");
         update.put("state", "ringing");

@@ -34,14 +34,16 @@ import java.util.Map;
  *        {candidate:{candidate, sdpMid, sdpMLineIndex}}
  *   POST .../webrtc/{id}/close
  *
- * Stati sessione: ringing | rejected | expired; open_state
- * separato idle|opened. Aprire non chiude la chiamata: live e
- * audio restano negoziabili.
+ * Stati sessione: ringing | rejected | expired |
+ * answered_elsewhere; open_state separato idle|opened. Aprire
+ * non chiude la chiamata: live e audio restano negoziabili.
+ * answered_elsewhere = risposta dal posto interno o da un altro
+ * dispositivo: squillo chiuso, nessuna chiamata persa.
  *
  * Push FCM data-only ad alta priorita': suonata
  * {type:"habix_doorbell_ring", session_id, title, body,
  * expires_at(epoch), ...}; esito {type:"habix_doorbell_update",
- * session_id, state:"ringing|rejected|expired",
+ * session_id, state:"ringing|rejected|expired|answered_elsewhere",
  * open_state:"idle|opened"}.
  * Deep link equivalente: habixconfirm://doorbell/{session_id}
  */
@@ -157,6 +159,7 @@ final class DoorbellContract {
     /** Stati in cui la chiamata e' finita per tutti. */
     static boolean isTerminalState(String state) {
         return "rejected".equals(state)
+                || "answered_elsewhere".equals(state)
                 || "ended".equals(state)
                 || "expired".equals(state)
                 || "cancelled".equals(state)

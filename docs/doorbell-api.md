@@ -4,8 +4,9 @@ Prototipo fasi 1–3 (push FCM, schermata chiamata, WebRTC). Backend
 generico nel modulo `custom_components/habix_confirm/doorbell.py`:
 nessuna entità personale di default, tutto dalle opzioni
 dell'integrazione (amministratore): entità suonata (`event` o
-`binary_sensor`), camera, snapshot (vuoto = camera), serratura,
-servizio rifiuto opzionale, tipi evento suonata opzionali, utenti
+`binary_sensor`), entità esito opzionale, camera, snapshot
+(vuoto = camera), serratura, servizio rifiuto opzionale, tipi
+evento suonata e stati esito opzionali, utenti
 autorizzati (vuoto = tutti gli utenti con telefono abbinato),
 durata chiamata TTL (30–600 s, default 120) e credenziale Firebase.
 
@@ -54,11 +55,30 @@ TTL FCM = tempo residuo sessione, `collapse_key =
 habix-doorbell-{session_id}` (suonata ripetuta sostituisce la
 precedente, stessa sessione, TTL esteso).
 
-Aggiornamento apertura/rifiuto/scadenza agli altri telefoni
-(apertura non chiude la chiamata: `state: ringing`,
+Aggiornamento apertura/rifiuto/scadenza/risposta altrove agli
+altri telefoni (apertura non chiude la chiamata: `state: ringing`,
 `open_state: opened`): `{"type": "habix_doorbell_update",
-"session_id": "…", "state": "ringing|rejected|expired",
-"open_state": "idle|opened", "ended_at": "<epoch>"}` (TTL 60 s, stessa collapse key).
+"session_id": "…",
+"state": "ringing|rejected|expired|answered_elsewhere",
+"open_state": "idle|opened", "ended_at": "<epoch>"}` (TTL 60 s,
+stessa collapse key).
+
+Esito esterno: entità esito configurabile
+(`doorbell_outcome_entity`) e stati configurabili
+(`doorbell_answered_states`, `doorbell_missed_states`; default
+`accepted_call, answered_elsewhere, accepted, answered` e
+`missed_call, missed`). Se l'entità esito non è configurata, il
+backend cerca un sensore fratello sullo stesso dispositivo HA con
+suffisso `_last_event_type` (caso BTicino Intercom:
+`incoming_call` → `accepted_call` quando risponde il posto
+interno, `missed_call` se nessuno risponde). Transizioni allo
+startup, esiti con timestamp precedente alla suonata e semplici
+poll senza cambio evento vengono ignorati. Risposta esterna:
+sessione `answered_elsewhere`, update che chiude lo squillo,
+nessuna chiamata persa. Se la risposta è già partita da Habix
+Home, l'esito esterno non chiude la conversazione. Esito
+`missed_call` esplicito: sessione chiusa subito con persa, senza
+attendere il TTL.
 
 Scadenza senza risposta da telefono, apertura o rifiuto: push
 `habix_doorbell_missed` una sola volta (TTL 24 h) con
@@ -86,17 +106,20 @@ o credenziali) per diagnosticare mancate consegne.
 | POST | `…/doorbell/webrtc/{id}/candidate` | `{candidate: {candidate, sdpMid, sdpMLineIndex}}` | `{ok}` |
 | POST | `…/doorbell/webrtc/{id}/close` | — | `{ok, closed: true}` |
 
-`capabilities`: `{enabled, event_configured, camera_configured,
+`capabilities`: `{enabled, event_configured, outcome_configured,
+camera_configured,
 snapshot_configured, lock_configured, reject_configured,
 firebase_configured, session_ttl_seconds}`.
 
-`session`: `{session_id, state: ringing|rejected|expired,
+`session`: `{session_id,
+state: ringing|rejected|expired|answered_elsewhere,
 source: entity|test, event_type, created_at, last_ring_at,
 expires_at, ended_at, end_reason, ring_count, name,
 snapshot_available, camera_available, lock_available,
 reject_available, reject_service_configured, open_state,
 lock_state, lock_feedback, opened_by_user_id, rejected_by_user_id,
-answered_by_user_ids}`. Sessione terminata resta visibile fino a
+answered_by_user_ids, answered_elsewhere,
+external_outcome_state}`. Sessione terminata resta visibile fino a
 `expires_at`; poi `session: null` e `last_session` con l'esito.
 
 ### Apertura idempotente e feedback

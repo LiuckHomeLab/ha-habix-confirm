@@ -181,15 +181,22 @@ Errori onesti: 401 token assente/non valido, 403 non consentito,
 
 Modulo separato `doorbell.py`, generico e senza default personali:
 dalle opzioni dell'integrazione (solo amministratore) entità
-suonata (`event`/`binary_sensor`), camera, snapshot, serratura,
-servizio rifiuto opzionale, utenti autorizzati (vuoto = tutti i
-telefoni abbinati), TTL chiamata e credenziale Firebase (percorso
+suonata (`event`/`binary_sensor`), entità esito opzionale, camera,
+snapshot, serratura, servizio rifiuto opzionale, utenti
+autorizzati (vuoto = tutti i telefoni abbinati), TTL chiamata e
+credenziale Firebase (percorso
 file JSON service account consigliato, oppure contenuto write-only
 nelle opzioni; mai loggata né restituita all'app).
 
 La suonata crea una sessione chiamata con TTL e manda push FCM
 HTTP v1 data-only ad alta priorità ai telefoni abbinati autorizzati
 (token FCM registrati dall'app, persistenti in store dedicato).
+Se l'entità esito — configurata, oppure sensore
+`_last_event_type` sullo stesso dispositivo, come BTicino
+Intercom — segnala `accepted_call`/`answered_elsewhere`, la
+risposta dal posto interno o da un altro dispositivo chiude lo
+squillo senza notifica di chiamata persa; `missed_call` chiude
+subito con la persa. Stati esito configurabili nelle opzioni.
 Endpoint telefono con lo stesso token del pairing: registrazione
 token FCM, stato sessione, snapshot proxy, apertura idempotente con
 feedback stato serratura, rifiuto, signaling WebRTC inoltrato alla

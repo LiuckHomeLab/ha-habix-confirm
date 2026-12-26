@@ -3,6 +3,7 @@ snapshot, WebRTC signaling, opzioni/credenziali redatte."""
 
 import asyncio
 import base64
+from datetime import datetime, timezone
 import importlib.util
 import json
 import sys
@@ -165,6 +166,22 @@ class FakeCamera:
         self.closed.append(session_id)
 
 
+class RegistryEntry:
+    def __init__(self, entity_id, device_id, unique_id):
+        self.entity_id = entity_id
+        self.device_id = device_id
+        self.unique_id = unique_id
+        self.platform = "citofono_test"
+
+
+class EntityRegistry:
+    def __init__(self, entries):
+        self.entities = {entry.entity_id: entry for entry in entries}
+
+    def async_get(self, entity_id):
+        return self.entities.get(entity_id)
+
+
 class Hass:
     def __init__(self, camera):
         self.states = States({
@@ -172,8 +189,19 @@ class Hass:
                 "2026-12-24T10:00:00+00:00",
                 {"friendly_name": "Citofono ingresso",
                  "event_type": "ring"}),
+            "sensor.citofono_last_event_type": State("incoming_call"),
             "lock.cancello": State("locked"),
         })
+        self.entity_registry = EntityRegistry([
+            RegistryEntry(
+                "event.citofono", "device-1", "entry_posto_esterno"),
+            RegistryEntry(
+                "sensor.citofono_last_event_type", "device-1",
+                "entry_last_event_type"),
+            RegistryEntry(
+                "sensor.altro_last_event_type", "device-2",
+                "altro_last_event_type"),
+        ])
         self.services = Services(self)
         self.bus = Bus()
         self.data = {"camera": Component({"camera.citofono": camera})}
@@ -301,9 +329,17 @@ async def main():
     # --- Opzioni: pulizia, segreto write-only, vista redatta.
     cleaned = db.clean_doorbell_options(options(
         doorbell_camera_entity="lock.sbagliata",
+        doorbell_outcome_entity="sensor.citofono_last_event_type",
+        doorbell_answered_states="accepted_call, answered_elsewhere",
+        doorbell_missed_states=["missed_call", "missed_call"],
         doorbell_session_ttl_seconds=9999,
         doorbell_authorized_users=["user-anna", "user-anna", ""]))
     assert "doorbell_camera_entity" not in cleaned
+    assert cleaned["doorbell_outcome_entity"] == \
+        "sensor.citofono_last_event_type"
+    assert cleaned["doorbell_answered_states"] == [
+        "accepted_call", "answered_elsewhere"]
+    assert cleaned["doorbell_missed_states"] == ["missed_call"]
     assert cleaned["doorbell_session_ttl_seconds"] == 600
     assert cleaned["doorbell_authorized_users"] == ["user-anna"]
     assert cleaned["doorbell_ring_event_types"] == ["ring", "pressed"]
@@ -314,6 +350,8 @@ async def main():
         {"firebase_service_account_json_clear": True}, existing=cleaned)
     assert "firebase_service_account_json" not in cleared
     public = db.public_doorbell_options(cleaned)
+    assert public["outcome_entity"] == \
+        "sensor.citofono_last_event_type"
     assert public["firebase_configured"] is True
     assert public["firebase_credential_source"] == "options"
     assert "PRIVATE KEY" not in json.dumps(public)
@@ -547,6 +585,72 @@ async def main():
         {"state": "expired", "answered_by": [],
          "open_state": "opened"})
 
+    # --- Esito esterno: sensore fratello scoperto sullo stesso
+    # device (caso BTicino accepted_call dal posto interno).
+    assert manager._outcome_entity() == \
+        "sensor.citofono_last_event_type"
+    assert manager.capabilities()["outcome_configured"]
+    outcome_ring = await manager.async_handle_ring(event_type="ring")
+    outcome_id = outcome_ring["session"]["session_id"]
+    stale_iso = datetime.fromtimestamp(
+        CLOCK[0] - 3600, timezone.utc).isoformat()
+    manager._on_state_changed({"entity_id":
+        "sensor.citofono_last_event_type",
+        "old_state": State("incoming_call"),
+        "new_state": State("accepted_call",
+                           {"timestamp_iso": stale_iso})})
+    assert manager.session_state("user-anna")["active"]
+    now_iso = datetime.fromtimestamp(
+        CLOCK[0], timezone.utc).isoformat()
+    manager._on_state_changed({"entity_id":
+        "sensor.citofono_last_event_type",
+        "old_state": State("incoming_call"),
+        "new_state": State("accepted_call",
+                           {"timestamp_iso": now_iso,
+                            "message": "Chiamata accettata"})})
+    answered_state = manager.session_state("user-anna")
+    assert not answered_state["active"]
+    assert answered_state["session"]["state"] == "answered_elsewhere"
+    assert answered_state["session"]["answered_elsewhere"]
+    assert answered_state["last_session"]["answered"]
+    assert answered_state["last_session"]["answered_elsewhere"]
+    await asyncio.sleep(0.05)
+    updates = [p for p in http.posts if p["json"] and
+               p["json"]["message"]["data"].get("type")
+               == "habix_doorbell_update"
+               and p["json"]["message"]["data"].get("session_id")
+               == outcome_id]
+    assert updates[-1]["json"]["message"]["data"]["state"] == \
+        "answered_elsewhere"
+    CLOCK[0] += 121
+    manager.session_state("user-anna")
+    await asyncio.sleep(0.05)
+    missed = [p for p in http.posts if p["json"] and
+              p["json"]["message"]["data"].get("type")
+              == "habix_doorbell_missed"
+              and p["json"]["message"]["data"].get("session_id")
+              == outcome_id]
+    assert missed == []
+
+    # Esito missed esplicito: chiude subito e lascia la persa.
+    missed_ring = await manager.async_handle_ring(event_type="ring")
+    missed_id = missed_ring["session"]["session_id"]
+    manager._on_state_changed({"entity_id":
+        "sensor.citofono_last_event_type",
+        "old_state": State("incoming_call"),
+        "new_state": State("missed_call",
+                           {"timestamp_iso": datetime.fromtimestamp(
+                               CLOCK[0], timezone.utc).isoformat()})})
+    assert manager.session_state("user-anna")["last_session"][
+        "end_reason"] == "external_missed"
+    await asyncio.sleep(0.05)
+    missed = [p for p in http.posts if p["json"] and
+              p["json"]["message"]["data"].get("type")
+              == "habix_doorbell_missed"
+              and p["json"]["message"]["data"].get("session_id")
+              == missed_id]
+    assert len(missed) == 1
+
     # --- Camera senza WebRTC: errore onesto 501, snapshot resta.
     hass.data["camera"] = Component(
         {"camera.citofono": types.SimpleNamespace()})
@@ -670,6 +774,17 @@ async def main():
     manager.webrtc_close(
         second["webrtc_session_id"], "dev-1", "user-anna")
 
+    # Se la risposta è già partita da Habix, accepted_call esterno
+    # può confermare quella stessa risposta: non chiude la chiamata.
+    manager._on_state_changed({"entity_id":
+        "sensor.citofono_last_event_type",
+        "old_state": State("incoming_call"),
+        "new_state": State("accepted_call",
+                           {"timestamp_iso": datetime.fromtimestamp(
+                               CLOCK[0], timezone.utc).isoformat()})})
+    assert manager.session_state("user-anna")["active"]
+    assert manager._session["external_outcome_observed"]
+
     # --- Credenziale da percorso file (consigliata).
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "firebase.json"
@@ -698,6 +813,24 @@ async def main():
     assert sent["ok"]
     assert len([p for p in http2.posts
                 if "oauth2.googleapis.com" in p["url"]]) == 2
+
+    # Entità esito e stati configurati esplicitamente.
+    configured = db.DoorbellManager(
+        hass, confirm,
+        options(doorbell_outcome_entity="sensor.esito_custom",
+                doorbell_answered_states="interno",
+                doorbell_missed_states="persa"),
+        store=Store(), http_session=FakeHttp(), now=now)
+    await configured.async_load()
+    custom_ring = await configured.async_handle_ring(event_type="ring")
+    configured._on_state_changed({
+        "entity_id": "sensor.esito_custom",
+        "old_state": State("suona"),
+        "new_state": State("interno")})
+    assert configured.session_state("user-anna")["session"][
+        "state"] == "answered_elsewhere"
+    assert custom_ring["session"]["session_id"]
+    await configured.async_unload()
 
     # --- Citofono disattivato: niente sessioni né registrazioni.
     disabled = db.DoorbellManager(

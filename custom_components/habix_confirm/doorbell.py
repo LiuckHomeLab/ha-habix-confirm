@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime, timezone
 import hashlib
 import inspect
 import json
@@ -53,6 +54,9 @@ _LOGGER = logging.getLogger(__name__)
 # ---------------------------------------------------------------- opzioni
 OPT_DOORBELL_ENABLED = "doorbell_enabled"
 OPT_DOORBELL_EVENT_ENTITY = "doorbell_event_entity"
+OPT_DOORBELL_OUTCOME_ENTITY = "doorbell_outcome_entity"
+OPT_DOORBELL_ANSWERED_STATES = "doorbell_answered_states"
+OPT_DOORBELL_MISSED_STATES = "doorbell_missed_states"
 OPT_DOORBELL_CAMERA_ENTITY = "doorbell_camera_entity"
 OPT_DOORBELL_SNAPSHOT_ENTITY = "doorbell_snapshot_entity"
 OPT_DOORBELL_LOCK_ENTITY = "doorbell_lock_entity"
@@ -68,6 +72,8 @@ OPT_FIREBASE_SA_JSON_CLEAR = "firebase_service_account_json_clear"
 
 DOORBELL_OPTION_KEYS = (
     OPT_DOORBELL_ENABLED, OPT_DOORBELL_EVENT_ENTITY,
+    OPT_DOORBELL_OUTCOME_ENTITY, OPT_DOORBELL_ANSWERED_STATES,
+    OPT_DOORBELL_MISSED_STATES,
     OPT_DOORBELL_CAMERA_ENTITY, OPT_DOORBELL_SNAPSHOT_ENTITY,
     OPT_DOORBELL_LOCK_ENTITY, OPT_DOORBELL_REJECT_SERVICE,
     OPT_DOORBELL_RING_EVENT_TYPES, OPT_DOORBELL_AUTHORIZED_USERS,
@@ -78,6 +84,15 @@ DOORBELL_OPTION_KEYS = (
 DEFAULT_SESSION_TTL_SECONDS = 120
 MIN_SESSION_TTL_SECONDS = 30
 MAX_SESSION_TTL_SECONDS = 600
+
+# Esito esterno (posto interno, app del produttore, altro
+# dispositivo): l'entità esito è configurabile; se manca, il manager
+# cerca un sensore fratello sullo stesso dispositivo HA con suffisso
+# ``_last_event_type``. Gli stati sono configurabili; questi default
+# coprono i nomi comuni (BTicino: accepted_call/missed_call).
+DEFAULT_ANSWERED_STATES = (
+    "accepted_call", "answered_elsewhere", "accepted", "answered")
+DEFAULT_MISSED_STATES = ("missed_call", "missed")
 
 FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 FCM_SEND_URL = "https://fcm.googleapis.com/v1/projects/{project}/messages:send"
@@ -94,7 +109,9 @@ STATE_RINGING = "ringing"
 STATE_OPENED = "opened"
 STATE_REJECTED = "rejected"
 STATE_EXPIRED = "expired"
-TERMINAL_STATES = (STATE_REJECTED, STATE_EXPIRED)
+STATE_ANSWERED_ELSEWHERE = "answered_elsewhere"
+TERMINAL_STATES = (
+    STATE_REJECTED, STATE_EXPIRED, STATE_ANSWERED_ELSEWHERE)
 
 
 class DoorbellError(Exception):
@@ -173,6 +190,17 @@ def parse_service_account(raw: Any) -> dict[str, Any]:
     }
 
 
+def _clean_state_list(raw: Any) -> list[str]:
+    if isinstance(raw, (list, tuple)):
+        values = [str(value).strip().lower() for value in raw]
+    elif isinstance(raw, str):
+        values = [value.strip().lower()
+                  for value in raw.split(",")]
+    else:
+        values = []
+    return [value for value in dict.fromkeys(values) if value][:20]
+
+
 def clean_doorbell_options(
         raw: Any, existing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -193,6 +221,8 @@ def clean_doorbell_options(
         out[OPT_DOORBELL_ENABLED] = True
     for key, domains in (
             (OPT_DOORBELL_EVENT_ENTITY, ("event", "binary_sensor")),
+            (OPT_DOORBELL_OUTCOME_ENTITY,
+             ("sensor", "event", "binary_sensor")),
             (OPT_DOORBELL_CAMERA_ENTITY, ("camera",)),
             (OPT_DOORBELL_SNAPSHOT_ENTITY, ("camera", "image")),
             (OPT_DOORBELL_LOCK_ENTITY, ("lock",))):
@@ -203,16 +233,14 @@ def clean_doorbell_options(
     if isinstance(service, str) and _SERVICE_RE.match(
             service.strip().lower()):
         out[OPT_DOORBELL_REJECT_SERVICE] = service.strip().lower()
-    types_raw = raw.get(OPT_DOORBELL_RING_EVENT_TYPES)
-    if isinstance(types_raw, (list, tuple)):
-        types = [str(t).strip().lower() for t in types_raw]
-    elif isinstance(types_raw, str):
-        types = [t.strip().lower() for t in types_raw.split(",")]
-    else:
-        types = []
-    types = [t for t in dict.fromkeys(types) if t][:20]
+    types = _clean_state_list(raw.get(OPT_DOORBELL_RING_EVENT_TYPES))
     if types:
         out[OPT_DOORBELL_RING_EVENT_TYPES] = types
+    for key in (OPT_DOORBELL_ANSWERED_STATES,
+                OPT_DOORBELL_MISSED_STATES):
+        states = _clean_state_list(raw.get(key))
+        if states:
+            out[key] = states
     users_raw = raw.get(OPT_DOORBELL_AUTHORIZED_USERS)
     if isinstance(users_raw, (list, tuple)):
         users = [str(u).strip() for u in users_raw if str(u).strip()]
@@ -262,6 +290,11 @@ def public_doorbell_options(options: dict[str, Any]) -> dict[str, Any]:
     return {
         "enabled": bool(opts.get(OPT_DOORBELL_ENABLED)),
         "event_entity": opts.get(OPT_DOORBELL_EVENT_ENTITY),
+        "outcome_entity": opts.get(OPT_DOORBELL_OUTCOME_ENTITY),
+        "answered_states": opts.get(
+            OPT_DOORBELL_ANSWERED_STATES, list(DEFAULT_ANSWERED_STATES)),
+        "missed_states": opts.get(
+            OPT_DOORBELL_MISSED_STATES, list(DEFAULT_MISSED_STATES)),
         "camera_entity": opts.get(OPT_DOORBELL_CAMERA_ENTITY),
         "snapshot_entity": opts.get(OPT_DOORBELL_SNAPSHOT_ENTITY),
         "lock_entity": opts.get(OPT_DOORBELL_LOCK_ENTITY),
@@ -511,6 +544,8 @@ class DoorbellManager:
         self._webrtc_latest_client: dict[
             tuple[str, str], tuple[int, int]] = {}
         self._unsub_state: Callable[[], None] | None = None
+        self._outcome_entity_cache: str | None = None
+        self._outcome_discovery_at = 0.0
         self._expiry_handle: Any = None
         self._action_lock = asyncio.Lock()
         self._snapshot_lock = asyncio.Lock()
@@ -530,6 +565,7 @@ class DoorbellManager:
         return {
             "enabled": self.enabled,
             "event_configured": bool(self._opt(OPT_DOORBELL_EVENT_ENTITY)),
+            "outcome_configured": bool(self._outcome_entity()),
             "camera_configured": bool(
                 self._opt(OPT_DOORBELL_CAMERA_ENTITY)),
             "snapshot_configured": bool(
@@ -566,7 +602,10 @@ class DoorbellManager:
     async def async_update_options(
             self, options: dict[str, Any]) -> None:
         old_entity = self._opt(OPT_DOORBELL_EVENT_ENTITY)
+        old_outcome = self._opt(OPT_DOORBELL_OUTCOME_ENTITY)
         self.options = _safe_clean_options(options)
+        self._outcome_entity_cache = None
+        self._outcome_discovery_at = 0.0
         self._fcm_client = None
         self._fcm_fingerprint = None
         self._snapshot_cache = None
@@ -576,6 +615,7 @@ class DoorbellManager:
                     self._session["state"] == STATE_RINGING:
                 self._finish_session(STATE_EXPIRED, reason="disabled")
         if self._opt(OPT_DOORBELL_EVENT_ENTITY) != old_entity \
+                or self._opt(OPT_DOORBELL_OUTCOME_ENTITY) != old_outcome \
                 or not self.enabled:
             self._unsubscribe()
         self._subscribe()
@@ -651,7 +691,8 @@ class DoorbellManager:
             return
         entity_id = self._opt(OPT_DOORBELL_EVENT_ENTITY)
         bus = getattr(self.hass, "bus", None)
-        if not entity_id or bus is None:
+        if bus is None or not (
+                entity_id or self._opt(OPT_DOORBELL_OUTCOME_ENTITY)):
             return
         self._unsub_state = bus.async_listen(
             "state_changed", self._on_state_changed)
@@ -670,24 +711,210 @@ class DoorbellManager:
         for webrtc_id in list(self._webrtc):
             self._close_webrtc(webrtc_id, reason="unload")
 
+    def _outcome_entity(self, *, force: bool = False) -> str | None:
+        """Entità esito configurata o sensore fratello sullo stesso device.
+
+        BTicino Intercom espone ``sensor.…_last_event_type`` sullo
+        stesso dispositivo dell'entità suonata: stati
+        incoming_call/accepted_call/missed_call. La scoperta evita
+        una seconda configurazione manuale; l'opzione esplicita
+        vince sempre e serve per altri citofoni o più ingressi.
+        """
+        configured = self._opt(OPT_DOORBELL_OUTCOME_ENTITY)
+        if configured:
+            return configured
+        if self._outcome_entity_cache:
+            return self._outcome_entity_cache
+        now = self._now()
+        if not force and now - self._outcome_discovery_at < 30:
+            return None
+        self._outcome_discovery_at = now
+        ring_entity = self._opt(OPT_DOORBELL_EVENT_ENTITY)
+        if not ring_entity:
+            return None
+        registry = None
+        try:
+            from homeassistant.helpers import entity_registry as er
+            registry = er.async_get(self.hass)
+        except Exception:  # noqa: BLE001 - fuori HA / registry assente
+            registry = getattr(self.hass, "entity_registry", None)
+        if registry is None:
+            return None
+        try:
+            entries = registry.entities
+            values = (entries.values()
+                      if hasattr(entries, "values") else entries)
+            entries = list(values)
+            ring_entry = None
+            get_entry = getattr(registry, "async_get", None)
+            if callable(get_entry):
+                ring_entry = get_entry(ring_entity)
+            if ring_entry is None and hasattr(entries, "get"):
+                ring_entry = entries.get(ring_entity)
+            if ring_entry is None:
+                ring_entry = next(
+                    (entry for entry in entries
+                     if getattr(entry, "entity_id", None)
+                     == ring_entity), None)
+            device_id = getattr(ring_entry, "device_id", None)
+            if not device_id:
+                return None
+            candidates = []
+            for entry in entries:
+                entity_id = getattr(entry, "entity_id", None)
+                unique_id = str(
+                    getattr(entry, "unique_id", "") or "")
+                if getattr(entry, "device_id", None) != device_id \
+                        or not isinstance(entity_id, str) \
+                        or not entity_id.startswith("sensor."):
+                    continue
+                if entity_id.endswith("_last_event_type") \
+                        or unique_id.endswith("_last_event_type"):
+                    candidates.append(entity_id)
+        except Exception:  # noqa: BLE001 - scoperta best-effort
+            return None
+        if len(candidates) != 1:
+            return None
+        self._outcome_entity_cache = candidates[0]
+        _LOGGER.info(
+            "Habix Citofono: entità esito rilevata sullo stesso "
+            "dispositivo: %s", candidates[0])
+        return candidates[0]
+
+    @staticmethod
+    def _outcome_timestamp(attrs: dict[str, Any]) -> float | None:
+        for key in ("timestamp_iso", "event_time_iso", "time",
+                    "timestamp"):
+            raw = attrs.get(key)
+            if raw is None:
+                continue
+            if isinstance(raw, (int, float)):
+                value = float(raw)
+                return value / 1000 if value > 10_000_000_000 else value
+            if isinstance(raw, str) and raw.strip():
+                text = raw.strip()
+                try:
+                    value = float(text)
+                    return (value / 1000
+                            if value > 10_000_000_000 else value)
+                except ValueError:
+                    pass
+                try:
+                    parsed = datetime.fromisoformat(
+                        text.replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return parsed.timestamp()
+        return None
+
+    def _external_outcome_kind(
+            self, old_state: Any, new_state: Any) -> str | None:
+        """answered/missed da transizione esito, mai startup/stale."""
+        session = self._session
+        if not session or session["state"] != STATE_RINGING \
+                or old_state is None or new_state is None:
+            return None
+        value = str(getattr(new_state, "state", "") or "").lower()
+        if value in ("", "unavailable", "unknown"):
+            return None
+        answered = self.options.get(OPT_DOORBELL_ANSWERED_STATES) \
+            or DEFAULT_ANSWERED_STATES
+        missed = self.options.get(OPT_DOORBELL_MISSED_STATES) \
+            or DEFAULT_MISSED_STATES
+        kind = ("answered" if value in answered
+                else "missed" if value in missed else None)
+        if kind is None:
+            return None
+        old_value = str(
+            getattr(old_state, "state", "") or "").lower()
+        old_attrs = getattr(old_state, "attributes", None) or {}
+        attrs = getattr(new_state, "attributes", None) or {}
+        if old_value == value:
+            # Stesso stato ma nuovo evento (es. accepted -> accepted
+            # con timestamp diverso): conta solo se cambia un campo
+            # che identifica l'evento, non per un semplice poll.
+            keys = ("timestamp_iso", "event_time_iso", "time",
+                    "timestamp", "event_id", "session_id", "message")
+            if all(old_attrs.get(key) == attrs.get(key)
+                   for key in keys):
+                return None
+        timestamp = self._outcome_timestamp(attrs)
+        if timestamp is not None:
+            # Poll/riavvio possono riproporre l'esito della chiamata
+            # precedente: se precede questa suonata non la chiude.
+            if timestamp < session["created_at"] - 5:
+                return None
+            if timestamp > self._now() + 300:
+                return None
+        return kind
+
+    def _handle_outcome_state(
+            self, entity_id: str, old_state: Any,
+            new_state: Any) -> bool:
+        kind = self._external_outcome_kind(old_state, new_state)
+        if kind is None:
+            return False
+        session = self._session
+        assert session is not None
+        value = str(getattr(new_state, "state", "") or "").lower()
+        session["external_outcome_state"] = value
+        session["external_outcome_entity"] = entity_id
+        if session.get("answered_by"):
+            # Risposta già partita da Habix Home: l'esito esterno
+            # può essere la conferma di quella stessa risposta e
+            # non deve chiudere la conversazione in corso.
+            session["external_outcome_observed"] = True
+            _LOGGER.info(
+                "Habix Citofono: esito esterno %s durante risposta "
+                "Habix, sessione %s resta attiva",
+                value, session["session_id"][:8])
+            return True
+        if kind == "answered":
+            session["answered_elsewhere"] = True
+            self._finish_session(
+                STATE_ANSWERED_ELSEWHERE,
+                reason="answered_elsewhere")
+        else:
+            self._finish_session(
+                STATE_EXPIRED, reason="external_missed")
+        _LOGGER.info(
+            "Habix Citofono: esito esterno %s da %s, sessione %s "
+            "chiusa senza chiamata persa",
+            value, entity_id, session["session_id"][:8])
+        self._schedule_push_update(session)
+        return True
+
     def _on_state_changed(self, event: Any) -> None:
         data = getattr(event, "data", None)
         if not isinstance(data, dict):
             data = event if isinstance(event, dict) else {}
-        if data.get("entity_id") != self._opt(OPT_DOORBELL_EVENT_ENTITY):
+        entity_id = data.get("entity_id")
+        if entity_id == self._opt(OPT_DOORBELL_EVENT_ENTITY):
+            if not self.is_ring_transition(
+                    data.get("old_state"), data.get("new_state")):
+                return
+            attrs = getattr(
+                data.get("new_state"), "attributes", None) or {}
+            # Sessione creata subito, in ordine con gli eventi HA:
+            # un esito accepted rapidissimo non deve arrivare prima
+            # che la sessione esista. Solo la push è asincrona.
+            session, _duplicate = self._begin_ring_session(
+                source="entity", event_type=attrs.get("event_type"))
+            coro = self._async_push_ring_and_record(
+                session, source="entity")
+            hass = self.hass
+            if hass is not None and hasattr(hass, "async_create_task"):
+                hass.async_create_task(coro)
+            else:  # pragma: no cover - fuori HA nei test si chiama diretto
+                asyncio.get_running_loop().create_task(coro)
             return
-        if not self.is_ring_transition(
-                data.get("old_state"), data.get("new_state")):
-            return
-        attrs = getattr(data.get("new_state"), "attributes", None) or {}
-        coro = self.async_handle_ring(
-            source="entity",
-            event_type=attrs.get("event_type"))
-        hass = self.hass
-        if hass is not None and hasattr(hass, "async_create_task"):
-            hass.async_create_task(coro)
-        else:  # pragma: no cover - fuori HA nei test si chiama diretto
-            asyncio.get_running_loop().create_task(coro)
+        outcome_entity = self._outcome_entity()
+        if entity_id and entity_id == outcome_entity:
+            self._handle_outcome_state(
+                entity_id, data.get("old_state"),
+                data.get("new_state"))
 
     def is_ring_transition(self, old_state: Any, new_state: Any) -> bool:
         """Suonata vera: mai allo startup, mai unavailable/unknown."""
@@ -736,7 +963,12 @@ class DoorbellManager:
             "session_id": session["session_id"], "state": state,
             "created_at": session.get("created_at"),
             "ended_at": session["ended_at"], "end_reason": reason,
-            "answered": bool(session.get("answered_by")),
+            "answered": bool(session.get("answered_by"))
+            or state == STATE_ANSWERED_ELSEWHERE,
+            "answered_elsewhere":
+                state == STATE_ANSWERED_ELSEWHERE,
+            "external_outcome_state":
+                session.get("external_outcome_state"),
             "opened": session.get("open_state") == "opened",
             "rejected": state == STATE_REJECTED,
             "push": session.get("push_summary")}
@@ -794,13 +1026,14 @@ class DoorbellManager:
                     return name.strip()[:80]
         return "Citofono"
 
-    async def async_handle_ring(
+    def _begin_ring_session(
             self, *, source: str = "entity",
-            event_type: Any = None) -> dict[str, Any] | None:
-        """Nuova suonata (o ripetuta): sessione TTL + push FCM."""
-        if not self.enabled:
-            return None
+            event_type: Any = None) -> tuple[dict[str, Any], bool]:
+        """Crea/estende la sessione in modo sincrono (ordine eventi)."""
         self._purge_session()
+        # Riprova la scoperta esito a ogni suonata: l'integrazione
+        # del citofono può essersi caricata dopo Habix Confirm.
+        self._outcome_entity(force=True)
         now = self._now()
         ttl = self.options.get(
             OPT_DOORBELL_SESSION_TTL, DEFAULT_SESSION_TTL_SECONDS)
@@ -833,14 +1066,34 @@ class DoorbellManager:
                 "event_type": session["event_type"],
                 "expires_at": session["expires_at"]})
         self._schedule_expiry()
+        return session, duplicate
+
+    async def _async_push_ring_and_record(
+            self, session: dict[str, Any], *,
+            source: str) -> dict[str, Any]:
         push = await self._async_push_ring(session)
         session["push_summary"] = push
+        if self._last_session and self._last_session.get(
+                "session_id") == session["session_id"]:
+            self._last_session["push"] = push
         _LOGGER.info(
             "Habix Citofono: suonata sessione=%s source=%s "
             "push targets=%s sent=%s failed=%s configured=%s",
             session["session_id"][:8], source, push.get("targets"),
             push.get("sent"), push.get("failed"),
             push.get("configured"))
+        return push
+
+    async def async_handle_ring(
+            self, *, source: str = "entity",
+            event_type: Any = None) -> dict[str, Any] | None:
+        """Nuova suonata (o ripetuta): sessione TTL + push FCM."""
+        if not self.enabled:
+            return None
+        session, duplicate = self._begin_ring_session(
+            source=source, event_type=event_type)
+        push = await self._async_push_ring_and_record(
+            session, source=source)
         return {"session": self._session_payload(session),
                 "duplicate": duplicate, "push": push}
 
@@ -880,6 +1133,10 @@ class DoorbellManager:
             "rejected_by_user_id": session.get("rejected_by_user_id"),
             "answered_by_user_ids": [
                 entry["user_id"] for entry in session.get("answered_by", [])],
+            "answered_elsewhere": bool(
+                session.get("answered_elsewhere")),
+            "external_outcome_state":
+                session.get("external_outcome_state"),
         }
 
     def session_state(self, user_id: str) -> dict[str, Any]:
@@ -1058,6 +1315,7 @@ class DoorbellManager:
     def _is_missed(self, session: dict[str, Any]) -> bool:
         return (
             session.get("state") == STATE_EXPIRED
+            and not session.get("answered_elsewhere")
             and not session.get("answered_by")
             and session.get("open_state") != "opened"
             and not session.get("rejected_by_user_id"))
