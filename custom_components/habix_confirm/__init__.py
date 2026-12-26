@@ -123,6 +123,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.http.register_view(PhoneDoorbellSnapshotView())
     hass.http.register_view(PhoneDoorbellOpenView())
     hass.http.register_view(PhoneDoorbellRejectView())
+    hass.http.register_view(PhoneDoorbellAnswerView())
     hass.http.register_view(PhoneDoorbellWebRtcConfigView())
     hass.http.register_view(PhoneDoorbellWebRtcOfferView())
     hass.http.register_view(PhoneDoorbellWebRtcMessagesView())
@@ -670,6 +671,25 @@ class PhoneDoorbellRejectView(_PhoneDoorbellView):
         return self.json(result)
 
 
+class PhoneDoorbellAnswerView(_PhoneDoorbellView):
+    """POST rispondi esplicito: avvisa gli altri utenti."""
+
+    url = "/api/habix_confirm/phone/doorbell/answer"
+    name = "api:habix_confirm:phone_doorbell_answer"
+
+    async def post(self, request: web.Request) -> web.Response:
+        device_id, user_id, error = self._auth(request)
+        if error is not None:
+            return error
+        body = await self._body(request)
+        try:
+            result = await self._doorbell(request).async_answer(
+                body.get("session_id"), device_id, user_id)
+        except DoorbellError as err:
+            return self._error(err)
+        return self.json(result)
+
+
 class PhoneDoorbellWebRtcConfigView(_PhoneDoorbellView):
     """GET config WebRTC camera (ICE server) formato frontend HA."""
 
@@ -705,7 +725,8 @@ class PhoneDoorbellWebRtcOfferView(_PhoneDoorbellView):
                     body.get("session_id"), device_id, user_id,
                     body.get("offer_sdp") or body.get("offer"),
                     client_started_at=body.get("client_started_at"),
-                    client_generation=body.get("client_generation"))
+                    client_generation=body.get("client_generation"),
+                    answered=body.get("answered"))
         except DoorbellError as err:
             return self._error(err)
         return self.json(result)

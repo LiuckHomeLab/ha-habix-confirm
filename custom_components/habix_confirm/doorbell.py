@@ -873,6 +873,11 @@ class DoorbellManager:
             return True
         if kind == "answered":
             session["answered_elsewhere"] = True
+            # Risposta da posto interno/altro dispositivo: per gli
+            # altri utenti resta traccia discreta "Risposto da casa"
+            # (nessun nome utente noto da questa strada).
+            session.setdefault("answered_from", "home")
+            session.setdefault("answered_at", int(self._now()))
             self._finish_session(
                 STATE_ANSWERED_ELSEWHERE,
                 reason="answered_elsewhere")
@@ -967,6 +972,9 @@ class DoorbellManager:
             or state == STATE_ANSWERED_ELSEWHERE,
             "answered_elsewhere":
                 state == STATE_ANSWERED_ELSEWHERE,
+            "answered_by_name": session.get("answered_by_name"),
+            "answered_from": session.get("answered_from"),
+            "answered_at": session.get("answered_at"),
             "external_outcome_state":
                 session.get("external_outcome_state"),
             "opened": session.get("open_state") == "opened",
@@ -1135,6 +1143,9 @@ class DoorbellManager:
                 entry["user_id"] for entry in session.get("answered_by", [])],
             "answered_elsewhere": bool(
                 session.get("answered_elsewhere")),
+            "answered_by_name": session.get("answered_by_name"),
+            "answered_from": session.get("answered_from"),
+            "answered_at": session.get("answered_at"),
             "external_outcome_state":
                 session.get("external_outcome_state"),
         }
@@ -1232,15 +1243,21 @@ class DoorbellManager:
         self._fcm_fingerprint = client.fingerprint
         return client
 
-    def _push_targets(self) -> list[tuple[str, dict[str, Any]]]:
+    def _push_targets(
+            self, exclude_user_ids: Any = None,
+    ) -> list[tuple[str, dict[str, Any]]]:
         self._prune_tokens()
-        return list(self.fcm_tokens.items())
+        excluded = set(exclude_user_ids or ())
+        return [(device_id, entry)
+                for device_id, entry in self.fcm_tokens.items()
+                if entry.get("user_id") not in excluded]
 
     async def _async_push(
             self, data: dict[str, str], *, ttl_seconds: int,
             collapse_key: str, priority: str = "HIGH",
+            exclude_user_ids: Any = None,
     ) -> dict[str, Any]:
-        targets = self._push_targets()
+        targets = self._push_targets(exclude_user_ids)
         summary: dict[str, Any] = {
             "configured": self.capabilities()["firebase_configured"],
             "targets": len(targets), "sent": 0, "failed": 0,
@@ -1321,9 +1338,12 @@ class DoorbellManager:
             and not session.get("rejected_by_user_id"))
 
     def _schedule_push_update(self, session: dict[str, Any]) -> None:
-        coro = (self._async_push_missed(session)
-                if self._is_missed(session)
-                else self._async_push_update(session))
+        if self._is_missed(session):
+            coro = self._async_push_missed(session)
+        elif session.get("state") == STATE_ANSWERED_ELSEWHERE:
+            coro = self._async_push_answered(session)
+        else:
+            coro = self._async_push_update(session)
         hass = self.hass
         if hass is not None and hasattr(hass, "async_create_task"):
             hass.async_create_task(coro)
@@ -1363,6 +1383,143 @@ class DoorbellManager:
             session["session_id"][:8], summary.get("targets"),
             summary.get("sent"), summary.get("failed"))
         return summary
+
+    async def _async_push_answered(
+            self, session: dict[str, Any]) -> dict[str, Any]:
+        """Traccia discreta per gli altri: chi ha risposto, una volta.
+
+        Niente notifica a chi ha risposto da telefono; risposta da
+        posto interno = "da casa". L'app la mostra su canale
+        silenzioso (niente suono/vibrazione aggiuntivi), persistente
+        finche' scartata, con ora e snapshot se disponibile.
+        """
+        if session.get("answered_push_sent"):
+            return {"configured": True, "targets": 0, "sent": 0,
+                    "failed": 0, "duplicate": True}
+        session["answered_push_sent"] = True
+        caps = self.capabilities()
+        name = session.get("answered_by_name") or ""
+        title = (f"Citofono: risposto da {name}" if name
+                 else "Citofono: risposto da casa")
+        exclude = []
+        if session.get("answered_from") == "phone" \
+                and session.get("answered_by_user_id"):
+            exclude = [session["answered_by_user_id"]]
+        summary = await self._async_push(
+            {
+                "type": "habix_doorbell_answered",
+                "session_id": session["session_id"],
+                "state": session.get("state", STATE_RINGING),
+                "title": title,
+                "body": self._doorbell_name(),
+                "answered_by_name": name,
+                "answered_from": session.get(
+                    "answered_from", "home"),
+                "created_at": str(session.get("created_at")
+                                  or int(self._now())),
+                "answered_at": str(session.get("answered_at")
+                                   or int(self._now())),
+                "snapshot_available":
+                    str(caps["snapshot_configured"]).lower(),
+            },
+            ttl_seconds=86400,
+            collapse_key=(
+                f"habix-doorbell-answered-{session['session_id']}"),
+            exclude_user_ids=exclude)
+        _LOGGER.info(
+            "Habix Citofono: risposto sessione=%s from=%s "
+            "push targets=%s sent=%s failed=%s",
+            session["session_id"][:8],
+            session.get("answered_from"), summary.get("targets"),
+            summary.get("sent"), summary.get("failed"))
+        return summary
+
+    @staticmethod
+    def _first_name(raw: Any) -> str | None:
+        if not isinstance(raw, str):
+            return None
+        text = raw.strip()
+        if not text or "@" in text:
+            return None
+        first = text.split()[0].strip(".,;:")
+        return first[:40] if first else None
+
+    async def _async_user_first_name(
+            self, user_id: str) -> str | None:
+        """Nome persona HA (preferito) o nome utente, solo nome."""
+        states = getattr(self.hass, "states", None)
+        async_all = getattr(states, "async_all", None)
+        if callable(async_all):
+            try:
+                for state in async_all("person"):
+                    attrs = getattr(state, "attributes", None) or {}
+                    if attrs.get("user_id") == user_id:
+                        name = self._first_name(
+                            attrs.get("friendly_name"))
+                        if name:
+                            return name
+            except Exception:  # noqa: BLE001 - nome best-effort
+                pass
+        auth = getattr(self.hass, "auth", None)
+        get_user = getattr(auth, "async_get_user", None)
+        if callable(get_user):
+            try:
+                user = await get_user(user_id)
+            except Exception:  # noqa: BLE001 - nome best-effort
+                user = None
+            if user is not None:
+                return self._first_name(getattr(user, "name", None))
+        return None
+
+    def _record_phone_answer(
+            self, session: dict[str, Any], device_id: str,
+            user_id: str, name: str | None) -> bool:
+        """Prima risposta da telefono: registra e avvisa gli altri.
+
+        Ritorna True solo per la prima risposta della sessione:
+        risposte successive (altro telefono) non duplicano la
+        notifica e non cambiano il nome gia' comunicato.
+        """
+        if not any(e["device_id"] == device_id
+                   for e in session.get("answered_by", [])):
+            session.setdefault("answered_by", []).append(
+                {"device_id": device_id, "user_id": user_id,
+                 "at": int(self._now())})
+        if session.get("answered_push_sent") \
+                or session.get("answered_from"):
+            return False
+        session["answered_from"] = "phone"
+        session["answered_by_user_id"] = user_id
+        session["answered_by_device_id"] = device_id
+        session["answered_by_name"] = name
+        session["answered_at"] = int(self._now())
+        hass = self.hass
+        coro = self._async_push_answered(session)
+        if hass is not None and hasattr(hass, "async_create_task"):
+            hass.async_create_task(coro)
+        else:
+            try:
+                asyncio.get_running_loop().create_task(coro)
+            except RuntimeError:
+                coro.close()
+        return True
+
+    async def async_answer(
+            self, session_id: Any, device_id: str,
+            user_id: str) -> dict[str, Any]:
+        """Rispondi esplicito dall'app (anche senza microfono)."""
+        self._require_authorized(user_id)
+        session = self._require_session(session_id)
+        if session["state"] != STATE_RINGING:
+            raise DoorbellError(
+                409, "Chiamata già terminata.",
+                "doorbell_session_ended",
+                {"session": self._session_payload(session)})
+        name = await self._async_user_first_name(user_id)
+        first = self._record_phone_answer(
+            session, device_id, user_id, name)
+        return {"ok": True, "already_answered": not first,
+                "session": self._session_payload(session)}
 
     async def _async_push_update(
             self, session: dict[str, Any]) -> dict[str, Any]:
@@ -1690,6 +1847,7 @@ class DoorbellManager:
             offer_sdp: Any, wait_seconds: float = 0.0,
             client_started_at: Any = None,
             client_generation: Any = None,
+            answered: Any = None,
     ) -> dict[str, Any]:
         """Avvia l'offer SDP e restituisce subito la sessione.
 
@@ -1789,13 +1947,17 @@ class DoorbellManager:
             else "provider",
         }
         self._webrtc[webrtc_id] = entry
-        # Risposta alla chiamata: gli altri telefoni lo vedono in
-        # sessione, la suonata resta attiva finché non si apre/rifiuta.
-        if not any(e["device_id"] == device_id
-                   for e in session.get("answered_by", [])):
-            session.setdefault("answered_by", []).append(
-                {"device_id": device_id, "user_id": user_id,
-                 "at": int(self._now())})
+        # Solo Rispondi conta come risposta: il live iniziale
+        # (audio recvonly) e' solo guardare, non deve sopprimere
+        # la chiamata persa ne' attribuire la risposta a chi guarda.
+        # App nuove dichiarano answered; app vecchie si riconoscono
+        # dall'audio sendrecv/sendonly (microfono) nell'offerta.
+        explicit = answered is True or (
+            isinstance(answered, str)
+            and answered.lower() in ("1", "true", "yes"))
+        if explicit or _offer_has_talkback(offer_sdp):
+            name = await self._async_user_first_name(user_id)
+            self._record_phone_answer(session, device_id, user_id, name)
         _LOGGER.info(
             "Habix Citofono: offer WebRTC avviata entity=%s "
             "handler=%s summary=%s", entity_id,
@@ -2082,6 +2244,23 @@ class DoorbellManager:
                     _LOGGER.debug("Chiusura sessione WebRTC fallita",
                                   exc_info=True)
                 break
+
+
+def _offer_has_talkback(offer_sdp: str) -> bool:
+    """Audio in invio nell'offerta = microfono = Rispondi.
+
+    Il live iniziale e' audio/video recvonly: guardare non e'
+    rispondere. Serve per le app che non dichiarano ``answered``.
+    """
+    kind = None
+    for raw in offer_sdp.splitlines():
+        line = raw.strip()
+        if line.startswith("m="):
+            parts = line[2:].split()
+            kind = parts[0] if parts else None
+        elif kind == "audio" and line in ("a=sendrecv", "a=sendonly"):
+            return True
+    return False
 
 
 def _offer_summary(offer_sdp: str) -> dict[str, Any]:

@@ -27,6 +27,9 @@ import android.os.Build;
 final class DoorbellNotifications {
 
     static final String CHANNEL_ID = "habix_doorbell";
+    // Esiti discreti (risposto da...): canale silenzioso separato,
+    // niente suono ne' vibrazione aggiuntivi rispetto allo squillo.
+    static final String INFO_CHANNEL_ID = "habix_doorbell_info";
     static final String EXTRA_SESSION_ID = "doorbell_session_id";
     static final String EXTRA_TITLE = "doorbell_title";
     static final String EXTRA_BODY = "doorbell_body";
@@ -222,6 +225,100 @@ final class DoorbellNotifications {
         try {
             manager.notify(notificationId(sessionId), builder.build());
         } catch (SecurityException ignored) {
+        }
+    }
+
+    static int answeredNotificationId(String sessionId) {
+        // Id separato dallo squillo: un update successivo (rifiuto/
+        // chiusura) cancella lo squillo ma non la traccia risposto.
+        return notificationId(sessionId) + 20000;
+    }
+
+    static void ensureInfoChannel(Context ctx) {
+        NotificationManager manager = manager(ctx);
+        if (manager == null || manager.getNotificationChannel(
+                INFO_CHANNEL_ID) != null) {
+            return;
+        }
+        NotificationChannel channel = new NotificationChannel(
+                INFO_CHANNEL_ID, "Citofono: esiti",
+                NotificationManager.IMPORTANCE_LOW);
+        channel.setDescription(
+                "Tracce discrete delle chiamate citofono, "
+                        + "senza suono ne' vibrazione.");
+        channel.enableVibration(false);
+        channel.setSound(null, null);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        manager.createNotificationChannel(channel);
+    }
+
+    /**
+     * Qualcuno ha risposto: sostituisce lo squillo con traccia
+     * persistente silenziosa (resta finche' aperta o scartata),
+     * con ora della suonata, snapshot e azione Apri HA.
+     */
+    static void showAnswered(Context ctx, String sessionId,
+                             String title, String body,
+                             String haPath, long createdAtMs,
+                             Bitmap snapshot) {
+        if (sessionId == null) return;
+        ensureInfoChannel(ctx);
+        NotificationManager manager = manager(ctx);
+        if (manager == null) return;
+        // Lo squillo si chiude; resta solo la traccia discreta.
+        manager.cancel(notificationId(sessionId));
+        String safeTitle = title == null || title.isEmpty()
+                ? "Citofono: risposto da casa" : title;
+        String safeBody = body == null || body.isEmpty()
+                ? "Qualcuno ha suonato al citofono" : body;
+        Intent ha = new Intent(ctx, OpenHaActivity.class);
+        ha.putExtra(OpenHaActivity.EXTRA_PATH,
+                haPath == null || haPath.isEmpty()
+                        ? "/dashboard-home-ui/citofono" : haPath);
+        ha.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent openHa = PendingIntent.getActivity(ctx,
+                answeredNotificationId(sessionId) + 80000, ha,
+                PendingIntent.FLAG_UPDATE_CURRENT
+                        | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder builder =
+                new Notification.Builder(ctx, INFO_CHANNEL_ID)
+                        .setSmallIcon(R.drawable.ic_bell)
+                        .setContentTitle(safeTitle)
+                        .setContentText(safeBody)
+                        .setCategory(Notification.CATEGORY_STATUS)
+                        .setVisibility(Notification.VISIBILITY_PUBLIC)
+                        .setOngoing(false)
+                        .setAutoCancel(true)
+                        .setOnlyAlertOnce(true)
+                        .setContentIntent(openHa)
+                        .addAction(new Notification.Action.Builder(
+                                R.drawable.ic_home,
+                                "Apri Home Assistant", openHa).build());
+        if (createdAtMs > 0) {
+            builder.setWhen(createdAtMs).setShowWhen(true);
+        }
+        if (snapshot != null) {
+            builder.setLargeIcon(snapshot)
+                    .setStyle(new Notification.BigPictureStyle()
+                            .bigPicture(snapshot)
+                            .bigLargeIcon((Bitmap) null)
+                            .setSummaryText(safeBody));
+        } else {
+            builder.setStyle(new Notification.BigTextStyle()
+                    .bigText(safeBody));
+        }
+        try {
+            manager.notify(answeredNotificationId(sessionId),
+                    builder.build());
+        } catch (SecurityException ignored) {
+        }
+    }
+
+    static void cancelAnswered(Context ctx, String sessionId) {
+        NotificationManager manager = manager(ctx);
+        if (manager != null && sessionId != null) {
+            manager.cancel(answeredNotificationId(sessionId));
         }
     }
 

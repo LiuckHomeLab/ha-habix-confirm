@@ -69,6 +69,8 @@ public class DoorbellActivity extends Activity {
     private String gateLabel = "cancelletto";
     private long expiresAtMs;
     private boolean answered;
+    private String answeredByName;
+    private String answeredFrom;
     private boolean micActive;
     private boolean muted;
     private boolean liveConnected;
@@ -164,6 +166,8 @@ public class DoorbellActivity extends Activity {
                 && DoorbellContract.isValidSessionId(sessionId)) {
             // Nuova chiamata mentre la schermata era aperta.
             answered = false;
+            answeredByName = null;
+            answeredFrom = null;
             openedByMe = false;
             seenSession = false;
             micActive = false;
@@ -578,7 +582,17 @@ public class DoorbellActivity extends Activity {
                     + "resta visibile ma l'apertura dara' errore.",
                     Ui.WARN);
         }
+        answeredByName = session.optString("answered_by_name", "");
+        answeredFrom = session.optString("answered_from", "");
         String state = session.optString("state", "");
+        if (!answered && answeredFrom != null
+                && !answeredFrom.isEmpty()
+                && !"answered_elsewhere".equals(state)) {
+            // Risposto da un altro telefono: la mia schermata si
+            // chiude, resta la notifica discreta con il nome.
+            endCallFromBackend("answered_by_other");
+            return;
+        }
         if ("opened".equals(session.optString("open_state", ""))
                 && !openedByMe && !gateBusy) {
             gateButton.setText("Aperto ✓");
@@ -608,9 +622,12 @@ public class DoorbellActivity extends Activity {
         String message;
         if ("opened_elsewhere".equals(state)) {
             message = "Cancelletto aperto da un altro telefono.";
-        } else if ("answered_elsewhere".equals(state)) {
-            message = "Risposto dal posto interno o da un altro "
-                    + "dispositivo.";
+        } else if ("answered_elsewhere".equals(state)
+                || "answered_by_other".equals(state)) {
+            message = DoorbellContract.answeredLabel(
+                    answeredByName,
+                    answeredFrom == null || answeredFrom.isEmpty()
+                            ? "home" : answeredFrom) + ".";
         } else if ("expired".equals(state)) {
             message = "Chiamata terminata: nessuno ha risposto.";
         } else if ("rejected".equals(state)) {
@@ -766,6 +783,21 @@ public class DoorbellActivity extends Activity {
         answered = true;
         stopRingingVibration();
         DoorbellNotifications.cancel(this, sessionId);
+        DoorbellNotifications.cancelAnswered(this, sessionId);
+        // Rispondi esplicito al backend: gli altri utenti ricevono
+        // traccia discreta col mio nome, anche se il microfono
+        // viene negato. Best-effort: la chiamata continua comunque.
+        final String answerSession = sessionId;
+        final android.content.Context app =
+                getApplicationContext();
+        new Thread(() -> {
+            try {
+                HabixApi.doorbellAnswer(app, answerSession);
+            } catch (Exception ignored) {
+                // Backend vecchio o rete: resta la strada WebRTC
+                // sendrecv, che il backend riconosce come risposta.
+            }
+        }).start();
         answerButton.setText("Risposto");
         answerButton.setEnabled(false);
         rejectButton.setText("Termina");
@@ -778,9 +810,8 @@ public class DoorbellActivity extends Activity {
         }
         jsCall("unmuteVideo");
         setStatus("Risposto: attivo il microfono…", Ui.MUTED);
-        // Nessun endpoint "answer": la risposta e' la
-        // ri-negoziazione WebRTC con microfono (il backend segna
-        // answered_by alla offerta).
+        // La ri-negoziazione WebRTC con microfono dichiara anche
+        // answered nell'offerta, come seconda strada.
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED) {
             jsCall("enableMic");
@@ -1466,7 +1497,7 @@ public class DoorbellActivity extends Activity {
             + "  audioSender=audioTr.sender;audioTransceiver=audioTr;"
             + "  diag('offer',offerSummary(peer.localDescription.sdp),state);"
             + "  diag('offer inviata','attendo sessione camera',state);"
-            + "  var r=await req('POST',base()+'/offer',{session_id:SESSION,offer_sdp:peer.localDescription.sdp,client_started_at:clientStartedAt,client_generation:gen});"
+            + "  var r=await req('POST',base()+'/offer',{session_id:SESSION,offer_sdp:peer.localDescription.sdp,client_started_at:clientStartedAt,client_generation:gen,answered:!!wantTalkback});"
             + "  if(r.json&&r.json.webrtc_session_id)state.myId=r.json.webrtc_session_id;"
             + "  state.offerResolve();"
             + "  if(stale()){closeOwn();return;}"

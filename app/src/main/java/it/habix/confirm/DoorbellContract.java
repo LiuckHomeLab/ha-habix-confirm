@@ -21,6 +21,8 @@ import java.util.Map;
  *        "unlocked_observed"; "service_ok_state_unchanged" =
  *        comando inviato, apertura non confermata.
  *   POST .../reject         {session_id}
+ *   POST .../answer         {session_id}  (Rispondi esplicito:
+ *        gli altri utenti ricevono traccia discreta con nome)
  *   GET  .../webrtc/config  -> {configuration:{iceServers,
  *                               iceTransportPolicy},
  *                               webrtc_supported}
@@ -56,6 +58,8 @@ final class DoorbellContract {
             "habix_doorbell_update";
     static final String FCM_TYPE_MISSED =
             "habix_doorbell_missed";
+    static final String FCM_TYPE_ANSWERED =
+            "habix_doorbell_answered";
 
     // Esiti apertura cancelletto mostrati all'utente.
     static final String OPEN_CONFIRMED = "confirmed";
@@ -194,6 +198,21 @@ final class DoorbellContract {
         String state = data.get("state");
         return isTerminalState(state)
                 ? state : null;
+    }
+
+    static boolean isAnsweredCallData(Map<String, String> data) {
+        return data != null
+                && FCM_TYPE_ANSWERED.equals(data.get("type"))
+                && isValidSessionId(data.get("session_id"));
+    }
+
+    /** "Risposto da Giulia" oppure semplicemente "Risposto da casa". */
+    static String answeredLabel(String name, String from) {
+        if ("phone".equals(from) && name != null
+                && !name.trim().isEmpty()) {
+            return "Risposto da " + name.trim();
+        }
+        return "Risposto da casa";
     }
 
     static boolean isMissedCallData(Map<String, String> data) {

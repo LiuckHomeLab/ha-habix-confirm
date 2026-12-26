@@ -211,6 +211,14 @@ final class HabixApi {
                 DOORBELL_OLD, 20000);
     }
 
+    static JSONObject doorbellAnswer(Context ctx, String sessionId)
+            throws Exception {
+        return http(ctx, "POST",
+                DoorbellContract.API_PREFIX + "/answer",
+                new JSONObject().put("session_id", sessionId),
+                DOORBELL_OLD);
+    }
+
     static JSONObject doorbellReject(Context ctx, String sessionId)
             throws Exception {
         return http(ctx, "POST",

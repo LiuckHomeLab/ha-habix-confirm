@@ -59,6 +59,11 @@ class States:
     def get(self, entity_id):
         return self.mapping.get(entity_id)
 
+    def async_all(self, domain=None):
+        return [state for entity_id, state in self.mapping.items()
+                if domain is None
+                or entity_id.startswith(domain + ".")]
+
 
 class Services:
     def __init__(self, hass):
@@ -191,6 +196,12 @@ class Hass:
                  "event_type": "ring"}),
             "sensor.citofono_last_event_type": State("incoming_call"),
             "lock.cancello": State("locked"),
+            "person.anna": State("home", {
+                "friendly_name": "Anna Bianchi",
+                "user_id": "user-anna"}),
+            "person.mario": State("home", {
+                "friendly_name": "Mario Rossi",
+                "user_id": "user-mario"}),
         })
         self.entity_registry = EntityRegistry([
             RegistryEntry(
@@ -483,7 +494,9 @@ async def main():
     assert config["dataChannel"] == "habix"
     offer = await manager.async_webrtc_offer(
         session["session_id"], "dev-1", "user-anna",
-        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n", wait_seconds=1)
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n",
+        wait_seconds=1)
     assert offer["state"] == "answered"
     assert offer["answer"] == "v=0 answer-sdp"
     assert [m["type"] for m in offer["messages"]] == [
@@ -615,13 +628,16 @@ async def main():
     assert answered_state["last_session"]["answered"]
     assert answered_state["last_session"]["answered_elsewhere"]
     await asyncio.sleep(0.05)
-    updates = [p for p in http.posts if p["json"] and
+    answered_push = [p for p in http.posts if p["json"] and
                p["json"]["message"]["data"].get("type")
-               == "habix_doorbell_update"
+               == "habix_doorbell_answered"
                and p["json"]["message"]["data"].get("session_id")
                == outcome_id]
-    assert updates[-1]["json"]["message"]["data"]["state"] == \
-        "answered_elsewhere"
+    assert len(answered_push) == 1
+    assert answered_push[0]["json"]["message"]["data"]["title"] == \
+        "Citofono: risposto da casa"
+    assert answered_push[0]["json"]["message"]["data"][
+        "answered_from"] == "home"
     CLOCK[0] += 121
     manager.session_state("user-anna")
     await asyncio.sleep(0.05)
@@ -650,6 +666,106 @@ async def main():
               and p["json"]["message"]["data"].get("session_id")
               == missed_id]
     assert len(missed) == 1
+
+
+    # --- Notifica discreta "risposto da...": nome, esclusione di
+    # chi risponde, niente duplicati, live != risposta.
+    clock_before = CLOCK[0]
+    confirm2 = types.SimpleNamespace(devices={
+        "dev-anna": {"user_id": "user-anna"},
+        "dev-mario": {"user_id": "user-mario"},
+    })
+    http2 = FakeHttp()
+    manager3 = db.DoorbellManager(
+        hass, confirm2,
+        options(doorbell_authorized_users=["user-anna", "user-mario"]),
+        store=Store(), http_session=http2, now=now,
+        lock_wait_seconds=0.3)
+    await manager3.async_load()
+    await manager3.async_register_fcm(
+        "dev-anna", "user-anna", "good-token-anna-abcdefghij")
+    await manager3.async_register_fcm(
+        "dev-mario", "user-mario", "good-token-mario-abcdefghij")
+
+    def pushes(http_, kind, session_id=None):
+        return [p["json"]["message"] for p in http_.posts
+                if p["json"] and p["json"]["message"]["data"].get(
+                    "type") == kind
+                and (session_id is None or p["json"]["message"][
+                    "data"].get("session_id") == session_id)]
+
+    ring_a = await manager3.async_handle_ring(event_type="ring")
+    ring_a_id = ring_a["session"]["session_id"]
+    # Mario guarda solo il live (recvonly): nessuna risposta.
+    hass.data["camera"] = Component({"camera.citofono": camera})
+    await manager3.async_webrtc_offer(
+        ring_a_id, "dev-mario", "user-mario",
+        "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\n",
+        wait_seconds=1)
+    await asyncio.sleep(0.05)
+    assert pushes(http2, "habix_doorbell_answered", ring_a_id) == []
+    assert manager3.session_state("user-mario")["session"][
+        "answered_by_user_ids"] == []
+    # Anna risponde: traccia solo a Mario, col nome Anna.
+    ans = await manager3.async_answer(ring_a_id, "dev-anna", "user-anna")
+    assert not ans["already_answered"]
+    assert ans["session"]["answered_by_name"] == "Anna"
+    assert ans["session"]["answered_from"] == "phone"
+    await asyncio.sleep(0.05)
+    answered_a = pushes(http2, "habix_doorbell_answered", ring_a_id)
+    assert len(answered_a) == 1
+    assert answered_a[0]["token"].startswith("good-token-mario")
+    assert answered_a[0]["data"]["title"] == \
+        "Citofono: risposto da Anna"
+    assert answered_a[0]["data"]["answered_by_name"] == "Anna"
+    assert answered_a[0]["data"]["snapshot_available"] == "true"
+    assert answered_a[0]["data"]["created_at"]
+    # Mario risponde dopo: nessuna seconda notifica, nome invariato.
+    ans2 = await manager3.async_answer(
+        ring_a_id, "dev-mario", "user-mario")
+    assert ans2["already_answered"]
+    await asyncio.sleep(0.05)
+    assert len(pushes(
+        http2, "habix_doorbell_answered", ring_a_id)) == 1
+    assert manager3.session_state("user-anna")["session"][
+        "answered_by_name"] == "Anna"
+    # Chiusura dopo risposta: nessuna persa duplicata.
+    await manager3.async_reject(ring_a_id, "dev-anna", "user-anna")
+    CLOCK[0] += 121
+    manager3.session_state("user-anna")
+    await asyncio.sleep(0.05)
+    assert pushes(http2, "habix_doorbell_missed", ring_a_id) == []
+
+    # Posto interno: traccia "da casa" a entrambi, nessuna persa.
+    ring_b = await manager3.async_handle_ring(event_type="ring")
+    ring_b_id = ring_b["session"]["session_id"]
+    manager3._on_state_changed({"entity_id":
+        "sensor.citofono_last_event_type",
+        "old_state": State("incoming_call"),
+        "new_state": State("accepted_call", {
+            "timestamp_iso": datetime.fromtimestamp(
+                CLOCK[0], timezone.utc).isoformat()})})
+    await asyncio.sleep(0.05)
+    answered_b = pushes(http2, "habix_doorbell_answered", ring_b_id)
+    assert len(answered_b) == 2
+    assert {m["data"]["title"] for m in answered_b} == {
+        "Citofono: risposto da casa"}
+    CLOCK[0] += 121
+    manager3.session_state("user-anna")
+    await asyncio.sleep(0.05)
+    assert pushes(http2, "habix_doorbell_missed", ring_b_id) == []
+
+    # Nessuno risponde: persa a entrambi, nessuna traccia risposto.
+    ring_c = await manager3.async_handle_ring(event_type="ring")
+    ring_c_id = ring_c["session"]["session_id"]
+    CLOCK[0] += 121
+    manager3.session_state("user-anna")
+    await asyncio.sleep(0.05)
+    assert len(pushes(http2, "habix_doorbell_missed", ring_c_id)) == 2
+    assert pushes(http2, "habix_doorbell_answered", ring_c_id) == []
+    await manager3.async_unload()
+    CLOCK[0] = clock_before  # sessioni precedenti ancora in TTL
 
     # --- Camera senza WebRTC: errore onesto 501, snapshot resta.
     hass.data["camera"] = Component(
@@ -754,7 +870,8 @@ async def main():
     # dopo viene rifiutata senza chiudere la corrente.
     first = await manager.async_webrtc_offer(
         fourth["session"]["session_id"], "dev-1", "user-anna",
-        "v=0 offer", client_started_at=1000, client_generation=1)
+        "v=0 offer", client_started_at=1000, client_generation=1,
+        answered=True)
     second = await manager.async_webrtc_offer(
         fourth["session"]["session_id"], "dev-1", "user-anna",
         "v=0 offer", client_started_at=1000, client_generation=2)

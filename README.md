@@ -197,6 +197,10 @@ Intercom — segnala `accepted_call`/`answered_elsewhere`, la
 risposta dal posto interno o da un altro dispositivo chiude lo
 squillo senza notifica di chiamata persa; `missed_call` chiude
 subito con la persa. Stati esito configurabili nelle opzioni.
+Chi non ha risposto riceve una traccia discreta e persistente
+(senza suono/vibrazione aggiuntivi, con ora e snapshot): «risposto
+da <nome>» se risponde un utente Habix identificabile, altrimenti
+semplicemente «risposto da casa»; chi risponde non la riceve.
 Endpoint telefono con lo stesso token del pairing: registrazione
 token FCM, stato sessione, snapshot proxy, apertura idempotente con
 feedback stato serratura, rifiuto, signaling WebRTC inoltrato alla

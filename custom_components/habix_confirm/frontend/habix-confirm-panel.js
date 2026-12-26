@@ -1,4 +1,4 @@
-// Habix Confirm Panel v0.2.7
+// Habix Confirm Panel v0.2.8
 // Pannello utente per tutti (non solo admin), voce "Habix Confirm"
 // sempre visibile in barra laterale: ognuno scarica l'app Android,
 // abbina il proprio telefono con codice monouso generato da solo e
@@ -1036,10 +1036,10 @@ HabixConfirmPanel.prototype._render = function () {
     this.shadowRoot.innerHTML = `<div style="font-family:system-ui,sans-serif;background:#101112;color:#F5F5F5;min-height:100%;padding:24px"><h2>Habix Confirm</h2><p style="color:#F87171">⚠️ Errore caricamento pannello: ${String(e?.message || e).replace(/[<>&"]/g, "")}</p><p>Chiudi e riapri il pannello; se resta, segnala questo messaggio.</p></div>`;
   }
 };
-const PANEL_TAG = "habix-confirm-panel-0-2-7";
+const PANEL_TAG = "habix-confirm-panel-0-2-8";
 // Alias versioni recenti (incluso 0-1-8, tag rimasto nel JS 0.1.9/0.1.10
 // mentre backend registrava 0-1-9/0-1-10: elemento ignoto = nero).
-for (const tag of [PANEL_TAG, "habix-confirm-panel-0-2-6", "habix-confirm-panel-0-2-5", "habix-confirm-panel-0-2-4", "habix-confirm-panel-0-2-3", "habix-confirm-panel-0-2-2", "habix-confirm-panel-0-2-1",
+for (const tag of [PANEL_TAG, "habix-confirm-panel-0-2-7", "habix-confirm-panel-0-2-6", "habix-confirm-panel-0-2-5", "habix-confirm-panel-0-2-4", "habix-confirm-panel-0-2-3", "habix-confirm-panel-0-2-2", "habix-confirm-panel-0-2-1",
     "habix-confirm-panel-0-2-0",
     "habix-confirm-panel-0-1-10",
     "habix-confirm-panel-0-1-9", "habix-confirm-panel-0-1-8",

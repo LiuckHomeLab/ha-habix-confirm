@@ -112,6 +112,21 @@ public final class DoorbellContractTest {
         eq(null, DoorbellContract.updateStateFromFcmData(update),
                 "update ringing non valido");
 
+        // Traccia discreta risposto: nome o semplicemente da casa.
+        Map<String, String> answered = new HashMap<>();
+        answered.put("type", "habix_doorbell_answered");
+        answered.put("session_id", "call-1");
+        isTrue(DoorbellContract.isAnsweredCallData(answered),
+                "push answered valida");
+        eq(null, DoorbellContract.sessionIdFromFcmData(answered),
+                "answered non e' una suonata");
+        eq("Risposto da Giulia", DoorbellContract.answeredLabel(
+                "Giulia", "phone"), "nome rispondente");
+        eq("Risposto da casa", DoorbellContract.answeredLabel(
+                "", "home"), "posto interno = da casa");
+        eq("Risposto da casa", DoorbellContract.answeredLabel(
+                null, "phone"), "nome ignoto = da casa");
+
         // Esito apertura: "aperto" solo con sblocco osservato.
         eq(DoorbellContract.OPEN_CONFIRMED,
                 DoorbellContract.openOutcome(

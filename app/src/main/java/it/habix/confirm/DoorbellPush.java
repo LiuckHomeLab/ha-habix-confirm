@@ -86,6 +86,10 @@ final class DoorbellPush {
             showMissed(ctx, data);
             return true;
         }
+        if (DoorbellContract.isAnsweredCallData(data)) {
+            showAnswered(ctx, data);
+            return true;
+        }
         String updateState =
                 DoorbellContract.updateStateFromFcmData(data);
         if (updateState != null) {
@@ -136,6 +140,46 @@ final class DoorbellPush {
                         bytes, 0, bytes.length);
                 if (bitmap != null) {
                     DoorbellNotifications.showMissed(app, sessionId,
+                            title, body, data.get("ha_path"),
+                            createdMs, bitmap);
+                }
+            } catch (Exception snapshotError) {
+                // La notifica testuale resta: snapshot best-effort.
+            }
+        }).start();
+    }
+
+    private static void showAnswered(Context ctx,
+                                     Map<String, String> data) {
+        final Context app = ctx.getApplicationContext();
+        final String sessionId = data.get("session_id");
+        String label = DoorbellContract.answeredLabel(
+                data.get("answered_by_name"),
+                data.get("answered_from"));
+        final String title = firstNonEmpty(data.get("title"),
+                "Citofono: " + label.toLowerCase(Locale.ITALY));
+        long created = 0;
+        try {
+            created = Long.parseLong(data.get("created_at")) * 1000L;
+        } catch (Exception badTimestamp) {
+            created = 0;
+        }
+        String time = created > 0 ? new SimpleDateFormat(
+                "HH:mm", Locale.ITALY).format(new Date(created)) : "";
+        final String body = firstNonEmpty(data.get("body"),
+                "Citofono")
+                + (time.isEmpty() ? "" : " · " + time);
+        final long createdMs = created;
+        DoorbellNotifications.showAnswered(app, sessionId, title,
+                body, data.get("ha_path"), createdMs, null);
+        if (!"true".equals(data.get("snapshot_available"))) return;
+        new Thread(() -> {
+            try {
+                byte[] bytes = HabixApi.doorbellSnapshot(app, sessionId);
+                Bitmap bitmap = BitmapFactory.decodeByteArray(
+                        bytes, 0, bytes.length);
+                if (bitmap != null) {
+                    DoorbellNotifications.showAnswered(app, sessionId,
                             title, body, data.get("ha_path"),
                             createdMs, bitmap);
                 }

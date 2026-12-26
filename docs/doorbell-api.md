@@ -74,8 +74,8 @@ suffisso `_last_event_type` (caso BTicino Intercom:
 interno, `missed_call` se nessuno risponde). Transizioni allo
 startup, esiti con timestamp precedente alla suonata e semplici
 poll senza cambio evento vengono ignorati. Risposta esterna:
-sessione `answered_elsewhere`, update che chiude lo squillo,
-nessuna chiamata persa. Se la risposta è già partita da Habix
+sessione `answered_elsewhere`, nessuna chiamata persa e traccia
+discreta `habix_doorbell_answered` a tutti (vedi sotto). Se la risposta è già partita da Habix
 Home, l'esito esterno non chiude la conversazione. Esito
 `missed_call` esplicito: sessione chiusa subito con persa, senza
 attendere il TTL.
@@ -83,8 +83,20 @@ attendere il TTL.
 Scadenza senza risposta da telefono, apertura o rifiuto: push
 `habix_doorbell_missed` una sola volta (TTL 24 h) con
 `created_at`, `ended_at` e `snapshot_available`; l'app sostituisce
-lo squillo con notifica persistente di chiamata persa. Se qualcuno
-risponde, apre o rifiuta arriva solo l'update di chiusura.
+lo squillo con notifica persistente di chiamata persa.
+
+Prima risposta (da telefono con `POST …/doorbell/answer` o offerta
+WebRTC con microfono, oppure da posto interno via esito esterno):
+push `habix_doorbell_answered` una sola volta (TTL 24 h) con
+`title` («Citofono: risposto da <nome>» se l'utente Habix è
+identificabile da persona/nome utente HA, altrimenti «Citofono:
+risposto da casa»), `answered_by_name`, `answered_from`
+(`phone|home`), `created_at`, `answered_at` e
+`snapshot_available`. Chi ha risposto da telefono non la riceve.
+L'app la mostra su canale silenzioso (niente suono/vibrazione
+aggiuntivi), persistente finché aperta o scartata, con ora e
+snapshot; lo squillo si chiude e nessuna persa viene duplicata.
+Il solo live (audio recvonly) non è una risposta.
 
 Token FCM morti (`UNREGISTERED`) vengono rimossi dallo store.
 Suonata/esito/persa sono loggati con targets/sent/failed (mai token
@@ -100,6 +112,7 @@ o credenziali) per diagnosticare mancate consegne.
 | GET | `…/doorbell/snapshot?session_id=&fresh=1` | — | byte immagine (`Cache-Control: no-store`); cache server 8 s salvo `fresh` |
 | POST | `…/doorbell/open` | `{session_id, idempotency_key?}` | `{ok, already_opened, session}` |
 | POST | `…/doorbell/reject` | `{session_id}` | `{ok, already_rejected, session}` |
+| POST | `…/doorbell/answer` | `{session_id}` | `{ok, already_answered, session}` |
 | GET | `…/doorbell/webrtc/config` | — | `{ok, entity_id, webrtc_supported, configuration: {iceServers, iceTransportPolicy}, dataChannel}` |
 | POST | `…/doorbell/webrtc/offer` | `{session_id, offer_sdp}` | `{ok, webrtc_session_id, state: answered\|pending, answer, messages, next_since}` |
 | GET | `…/doorbell/webrtc/{id}/messages?since=N` | — | `{ok, closed, messages: [{seq, type: answer\|candidate\|error, …}], next_since}` |
@@ -118,8 +131,8 @@ expires_at, ended_at, end_reason, ring_count, name,
 snapshot_available, camera_available, lock_available,
 reject_available, reject_service_configured, open_state,
 lock_state, lock_feedback, opened_by_user_id, rejected_by_user_id,
-answered_by_user_ids, answered_elsewhere,
-external_outcome_state}`. Sessione terminata resta visibile fino a
+answered_by_user_ids, answered_elsewhere, answered_by_name,
+answered_from, answered_at, external_outcome_state}`. Sessione terminata resta visibile fino a
 `expires_at`; poi `session: null` e `last_session` con l'esito.
 
 ### Apertura idempotente e feedback
