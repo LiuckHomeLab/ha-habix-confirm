@@ -2,6 +2,8 @@ package it.habix.confirm;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
@@ -80,6 +82,10 @@ final class DoorbellPush {
         // Esito (aperto/rifiutato/scaduto, magari da un altro
         // telefono): la notifica di squillo si chiude; la
         // schermata chiamata aperta lo vede dal poll di sessione.
+        if (DoorbellContract.isMissedCallData(data)) {
+            showMissed(ctx, data);
+            return true;
+        }
         String updateState =
                 DoorbellContract.updateStateFromFcmData(data);
         if (updateState != null) {
@@ -101,6 +107,42 @@ final class DoorbellPush {
         DoorbellNotifications.showIncoming(ctx, sessionId, title,
                 body, data.get("ha_path"));
         return true;
+    }
+
+    private static void showMissed(Context ctx,
+                                   Map<String, String> data) {
+        final Context app = ctx.getApplicationContext();
+        final String sessionId = data.get("session_id");
+        String title = firstNonEmpty(data.get("title"),
+                "Chiamata citofono persa");
+        long created = 0;
+        try {
+            created = Long.parseLong(data.get("created_at")) * 1000L;
+        } catch (Exception badTimestamp) {
+            created = 0;
+        }
+        String time = created > 0 ? new SimpleDateFormat(
+                "HH:mm", Locale.ITALY).format(new Date(created)) : "";
+        String body = firstNonEmpty(data.get("body"), "Citofono")
+                + (time.isEmpty() ? "" : " · " + time);
+        final long createdMs = created;
+        DoorbellNotifications.showMissed(app, sessionId, title, body,
+                data.get("ha_path"), createdMs, null);
+        if (!"true".equals(data.get("snapshot_available"))) return;
+        new Thread(() -> {
+            try {
+                byte[] bytes = HabixApi.doorbellSnapshot(app, sessionId);
+                Bitmap bitmap = BitmapFactory.decodeByteArray(
+                        bytes, 0, bytes.length);
+                if (bitmap != null) {
+                    DoorbellNotifications.showMissed(app, sessionId,
+                            title, body, data.get("ha_path"),
+                            createdMs, bitmap);
+                }
+            } catch (Exception snapshotError) {
+                // La notifica testuale resta: snapshot best-effort.
+            }
+        }).start();
     }
 
     /** Nuovo token FCM (primo o ruotato): cache + registrazione. */

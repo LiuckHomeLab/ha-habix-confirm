@@ -60,7 +60,15 @@ Aggiornamento apertura/rifiuto/scadenza agli altri telefoni
 "session_id": "…", "state": "ringing|rejected|expired",
 "open_state": "idle|opened", "ended_at": "<epoch>"}` (TTL 60 s, stessa collapse key).
 
+Scadenza senza risposta da telefono, apertura o rifiuto: push
+`habix_doorbell_missed` una sola volta (TTL 24 h) con
+`created_at`, `ended_at` e `snapshot_available`; l'app sostituisce
+lo squillo con notifica persistente di chiamata persa. Se qualcuno
+risponde, apre o rifiuta arriva solo l'update di chiusura.
+
 Token FCM morti (`UNREGISTERED`) vengono rimossi dallo store.
+Suonata/esito/persa sono loggati con targets/sent/failed (mai token
+o credenziali) per diagnosticare mancate consegne.
 
 ## Endpoint
 

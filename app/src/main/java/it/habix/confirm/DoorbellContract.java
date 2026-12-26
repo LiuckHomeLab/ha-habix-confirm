@@ -52,6 +52,8 @@ final class DoorbellContract {
     static final String FCM_TYPE_RING = "habix_doorbell_ring";
     static final String FCM_TYPE_UPDATE =
             "habix_doorbell_update";
+    static final String FCM_TYPE_MISSED =
+            "habix_doorbell_missed";
 
     // Esiti apertura cancelletto mostrati all'utente.
     static final String OPEN_CONFIRMED = "confirmed";
@@ -189,6 +191,12 @@ final class DoorbellContract {
         String state = data.get("state");
         return isTerminalState(state)
                 ? state : null;
+    }
+
+    static boolean isMissedCallData(Map<String, String> data) {
+        return data != null
+                && FCM_TYPE_MISSED.equals(data.get("type"))
+                && isValidSessionId(data.get("session_id"));
     }
 
     /** Solo percorsi citofono possono passare dal bridge WebView. */

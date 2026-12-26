@@ -526,6 +526,26 @@ async def main():
     await expect_error(
         manager.async_open(third_id, "dev-1", "user-anna"),
         409, "doorbell_session_ended")
+    await asyncio.sleep(0.05)
+    missed = [p for p in http.posts if p["json"] and
+              p["json"]["message"]["data"].get("type")
+              == "habix_doorbell_missed"]
+    assert len(missed) == 1  # un token valido rimasto, una sola volta
+    assert missed[0]["json"]["message"]["data"]["session_id"] == third_id
+    assert expired["last_session"]["answered"] is False
+    assert expired["last_session"]["push"]["sent"] == 1
+    manager._schedule_push_update(manager._session)
+    await asyncio.sleep(0.05)
+    missed = [p for p in http.posts if p["json"] and
+              p["json"]["message"]["data"].get("type")
+              == "habix_doorbell_missed"]
+    assert len(missed) == 1
+    assert not manager._is_missed(
+        {"state": "expired", "answered_by": [{"device_id": "x"}],
+         "open_state": "idle"})
+    assert not manager._is_missed(
+        {"state": "expired", "answered_by": [],
+         "open_state": "opened"})
 
     # --- Camera senza WebRTC: errore onesto 501, snapshot resta.
     hass.data["camera"] = Component(

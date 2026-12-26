@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -162,6 +163,65 @@ final class DoorbellNotifications {
         } catch (SecurityException ignored) {
             // Permesso notifiche negato: la chiamata resta
             // raggiungibile dal deep link, senza crash.
+        }
+    }
+
+    /**
+     * Chiamata persa: sostituisce la notifica di squillo con una
+     * persistente (non ongoing, resta finche' l'utente la apre o
+     * la scarta), con ora della suonata e azione Apri HA.
+     */
+    static void showMissed(Context ctx, String sessionId,
+                           String title, String body,
+                           String haPath, long createdAtMs,
+                           Bitmap snapshot) {
+        if (sessionId == null) return;
+        ensureChannel(ctx);
+        NotificationManager manager = manager(ctx);
+        if (manager == null) return;
+        String safeTitle = title == null || title.isEmpty()
+                ? "Chiamata citofono persa" : title;
+        String safeBody = body == null || body.isEmpty()
+                ? "Qualcuno ha suonato al citofono" : body;
+        Intent ha = new Intent(ctx, OpenHaActivity.class);
+        ha.putExtra(OpenHaActivity.EXTRA_PATH,
+                haPath == null || haPath.isEmpty()
+                        ? "/dashboard-home-ui/citofono" : haPath);
+        ha.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent openHa = PendingIntent.getActivity(ctx,
+                notificationId(sessionId) + 80000, ha,
+                PendingIntent.FLAG_UPDATE_CURRENT
+                        | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder builder =
+                new Notification.Builder(ctx, CHANNEL_ID)
+                        .setSmallIcon(R.drawable.ic_bell)
+                        .setContentTitle(safeTitle)
+                        .setContentText(safeBody)
+                        .setCategory(Notification.CATEGORY_MISSED_CALL)
+                        .setVisibility(Notification.VISIBILITY_PUBLIC)
+                        .setOngoing(false)
+                        .setAutoCancel(true)
+                        .setContentIntent(openHa)
+                        .addAction(new Notification.Action.Builder(
+                                R.drawable.ic_home,
+                                "Apri Home Assistant", openHa).build());
+        if (createdAtMs > 0) {
+            builder.setWhen(createdAtMs).setShowWhen(true);
+        }
+        if (snapshot != null) {
+            builder.setLargeIcon(snapshot)
+                    .setStyle(new Notification.BigPictureStyle()
+                            .bigPicture(snapshot)
+                            .bigLargeIcon((Bitmap) null)
+                            .setSummaryText(safeBody));
+        } else {
+            builder.setStyle(new Notification.BigTextStyle()
+                    .bigText(safeBody));
+        }
+        try {
+            manager.notify(notificationId(sessionId), builder.build());
+        } catch (SecurityException ignored) {
         }
     }
 

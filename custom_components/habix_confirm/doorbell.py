@@ -717,6 +717,7 @@ class DoorbellManager:
         if session and session["state"] == STATE_RINGING \
                 and session["expires_at"] <= self._now():
             self._finish_session(STATE_EXPIRED, reason="ttl")
+            self._schedule_push_update(session)
 
     def _finish_session(self, state: str, *, reason: str,
                         user_id: str | None = None,
@@ -733,7 +734,12 @@ class DoorbellManager:
             session["ended_by_device_id"] = device_id
         self._last_session = {
             "session_id": session["session_id"], "state": state,
-            "ended_at": session["ended_at"], "end_reason": reason}
+            "created_at": session.get("created_at"),
+            "ended_at": session["ended_at"], "end_reason": reason,
+            "answered": bool(session.get("answered_by")),
+            "opened": session.get("open_state") == "opened",
+            "rejected": state == STATE_REJECTED,
+            "push": session.get("push_summary")}
         self._cancel_expiry()
         for webrtc_id, entry in list(self._webrtc.items()):
             if entry.get("call_session_id") == session["session_id"] \
@@ -828,6 +834,13 @@ class DoorbellManager:
                 "expires_at": session["expires_at"]})
         self._schedule_expiry()
         push = await self._async_push_ring(session)
+        session["push_summary"] = push
+        _LOGGER.info(
+            "Habix Citofono: suonata sessione=%s source=%s "
+            "push targets=%s sent=%s failed=%s configured=%s",
+            session["session_id"][:8], source, push.get("targets"),
+            push.get("sent"), push.get("failed"),
+            push.get("configured"))
         return {"session": self._session_payload(session),
                 "duplicate": duplicate, "push": push}
 
@@ -1042,8 +1055,17 @@ class DoorbellManager:
             ttl_seconds=ttl,
             collapse_key=f"habix-doorbell-{session['session_id']}")
 
+    def _is_missed(self, session: dict[str, Any]) -> bool:
+        return (
+            session.get("state") == STATE_EXPIRED
+            and not session.get("answered_by")
+            and session.get("open_state") != "opened"
+            and not session.get("rejected_by_user_id"))
+
     def _schedule_push_update(self, session: dict[str, Any]) -> None:
-        coro = self._async_push_update(session)
+        coro = (self._async_push_missed(session)
+                if self._is_missed(session)
+                else self._async_push_update(session))
         hass = self.hass
         if hass is not None and hasattr(hass, "async_create_task"):
             hass.async_create_task(coro)
@@ -1053,10 +1075,41 @@ class DoorbellManager:
             except RuntimeError:
                 coro.close()
 
+    async def _async_push_missed(
+            self, session: dict[str, Any]) -> dict[str, Any]:
+        """Chiamata persa persistente, una sola volta per sessione."""
+        if session.get("missed_push_sent"):
+            return {"configured": True, "targets": 0, "sent": 0,
+                    "failed": 0, "duplicate": True}
+        session["missed_push_sent"] = True
+        caps = self.capabilities()
+        summary = await self._async_push(
+            {
+                "type": "habix_doorbell_missed",
+                "session_id": session["session_id"],
+                "state": STATE_EXPIRED,
+                "title": "Chiamata citofono persa",
+                "body": self._doorbell_name(),
+                "created_at": str(session.get("created_at")
+                                  or int(self._now())),
+                "ended_at": str(session.get("ended_at")
+                                or int(self._now())),
+                "snapshot_available":
+                    str(caps["snapshot_configured"]).lower(),
+            },
+            ttl_seconds=86400,
+            collapse_key=f"habix-doorbell-missed-{session['session_id']}")
+        _LOGGER.info(
+            "Habix Citofono: chiamata persa sessione=%s "
+            "push targets=%s sent=%s failed=%s",
+            session["session_id"][:8], summary.get("targets"),
+            summary.get("sent"), summary.get("failed"))
+        return summary
+
     async def _async_push_update(
             self, session: dict[str, Any]) -> dict[str, Any]:
         """Esito agli altri telefoni: chiudono la schermata chiamata."""
-        return await self._async_push(
+        summary = await self._async_push(
             {
                 "type": "habix_doorbell_update",
                 "session_id": session["session_id"],
@@ -1066,6 +1119,13 @@ class DoorbellManager:
             },
             ttl_seconds=60,
             collapse_key=f"habix-doorbell-{session['session_id']}")
+        _LOGGER.info(
+            "Habix Citofono: esito sessione=%s state=%s "
+            "push targets=%s sent=%s failed=%s",
+            session["session_id"][:8], session.get("state"),
+            summary.get("targets"), summary.get("sent"),
+            summary.get("failed"))
+        return summary
 
     # -------------------------------------------------------- apri / rifiuta
     def _lock_state(self) -> str | None:
