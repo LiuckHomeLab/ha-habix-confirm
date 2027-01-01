@@ -70,7 +70,10 @@ def test_pending_offer_closed_on_stop_and_timeout():
 
 def test_backend_supersedes_and_never_cancels_handler():
     assert 'old.get("device_id") == device_id' in BACKEND
-    assert "task.cancel()" not in BACKEND
+    # Mai cancellare handler WebRTC; task.cancel solo ripetizioni squillo.
+    assert 'handler_task"].cancel' not in BACKEND
+    assert BACKEND.count("task.cancel()") == 1
+    assert "_cancel_ring_repeats" in BACKEND
     assert '"offer_summary": _offer_summary(offer_sdp)' in BACKEND
     assert '"handler_kind": "entity"' in BACKEND
 

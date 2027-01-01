@@ -113,6 +113,14 @@ STATE_ANSWERED_ELSEWHERE = "answered_elsewhere"
 TERMINAL_STATES = (
     STATE_REJECTED, STATE_EXPIRED, STATE_ANSWERED_ELSEWHERE)
 
+# Affidabilita' squillo: una sola push puo' perdersi/ritardare in
+# Doze; ripeti finche' la sessione squilla. Se qualcuno risponde
+# altrove molto presto, non cancellare subito lo squillo sugli
+# altri telefoni: resta almeno 25 s dalla suonata, poi traccia
+# silenziosa "risposto da casa".
+RING_REPEAT_DELAYS_SECONDS = (3, 8)
+MIN_RING_SECONDS_BEFORE_ANSWERED_ELSEWHERE = 25
+
 
 class DoorbellError(Exception):
     """Errore onesto verso il telefono, con status HTTP e codice."""
@@ -552,6 +560,9 @@ class DoorbellManager:
         self._snapshot_cache: dict[str, Any] | None = None
         self._fcm_client: FcmClient | None = None
         self._fcm_fingerprint: str | None = None
+        self._last_push: dict[str, Any] | None = None
+        self._ring_repeat_tasks: dict[str, list[Any]] = {}
+        self._answered_elsewhere_handle: Any = None
 
     # ------------------------------------------------------------ opzioni
     @property
@@ -580,6 +591,13 @@ class DoorbellManager:
             "session_ttl_seconds": self.options.get(
                 OPT_DOORBELL_SESSION_TTL, DEFAULT_SESSION_TTL_SECONDS),
         }
+
+    def push_diagnostics(self) -> dict[str, Any]:
+        """Ultimo esito push, senza token/credenziali."""
+        return dict(self._last_push) if self._last_push else {
+            "kind": None, "session_id": None, "at": None,
+            "targets": 0, "sent": 0, "failed": 0, "error": None,
+            "configured": self.capabilities()["firebase_configured"]}
 
     def is_authorized(self, user_id: str | None) -> bool:
         if not user_id:
@@ -610,6 +628,8 @@ class DoorbellManager:
         self._fcm_fingerprint = None
         self._snapshot_cache = None
         if not self.enabled:
+            self._cancel_ring_repeats()
+            self._cancel_answered_elsewhere_timer()
             self._cancel_expiry()
             if self._session and \
                     self._session["state"] == STATE_RINGING:
@@ -707,6 +727,8 @@ class DoorbellManager:
 
     async def async_unload(self) -> None:
         self._unsubscribe()
+        self._cancel_ring_repeats()
+        self._cancel_answered_elsewhere_timer()
         self._cancel_expiry()
         for webrtc_id in list(self._webrtc):
             self._close_webrtc(webrtc_id, reason="unload")
@@ -878,6 +900,22 @@ class DoorbellManager:
             # (nessun nome utente noto da questa strada).
             session.setdefault("answered_from", "home")
             session.setdefault("answered_at", int(self._now()))
+            ring_until = session["created_at"] + \
+                MIN_RING_SECONDS_BEFORE_ANSWERED_ELSEWHERE
+            if self._now() < ring_until:
+                # Non cancellare lo squillo prima di 25 s: chi non
+                # ha ancora ricevuto la push deve poterla ricevere
+                # (ripetizioni +3/+8) e vedere la chiamata. La
+                # traccia silenziosa parte alla chiusura differita.
+                session["answered_elsewhere_pending_until"] = ring_until
+                self._schedule_answered_elsewhere(session)
+                _LOGGER.info(
+                    "Habix Citofono: risposto altrove dopo %ss, "
+                    "squillo mantenuto fino a %ss sessione=%s",
+                    int(self._now() - session["created_at"]),
+                    MIN_RING_SECONDS_BEFORE_ANSWERED_ELSEWHERE,
+                    session["session_id"][:8])
+                return True
             self._finish_session(
                 STATE_ANSWERED_ELSEWHERE,
                 reason="answered_elsewhere")
@@ -888,6 +926,42 @@ class DoorbellManager:
             "Habix Citofono: esito esterno %s da %s, sessione %s "
             "chiusa senza chiamata persa",
             value, entity_id, session["session_id"][:8])
+        self._schedule_push_update(session)
+        return True
+
+    def _cancel_answered_elsewhere_timer(self) -> None:
+        if self._answered_elsewhere_handle is not None:
+            self._answered_elsewhere_handle.cancel()
+            self._answered_elsewhere_handle = None
+
+    def _schedule_answered_elsewhere(
+            self, session: dict[str, Any]) -> None:
+        self._cancel_answered_elsewhere_timer()
+        delay = max(0.0, float(
+            session.get("answered_elsewhere_pending_until") or 0)
+            - self._now())
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._answered_elsewhere_handle = loop.call_later(
+            delay, self._finish_pending_answered_elsewhere,
+            session["session_id"])
+
+    def _finish_pending_answered_elsewhere(
+            self, session_id: str | None = None) -> bool:
+        session = self._session
+        if not session or session["state"] != STATE_RINGING:
+            return False
+        if session_id and session["session_id"] != session_id:
+            return False
+        until = session.get("answered_elsewhere_pending_until")
+        if not until or self._now() < until:
+            return False
+        self._cancel_answered_elsewhere_timer()
+        session.pop("answered_elsewhere_pending_until", None)
+        self._finish_session(
+            STATE_ANSWERED_ELSEWHERE, reason="answered_elsewhere")
         self._schedule_push_update(session)
         return True
 
@@ -945,6 +1019,8 @@ class DoorbellManager:
 
     # -------------------------------------------------------------- sessione
     def _purge_session(self) -> None:
+        if self._finish_pending_answered_elsewhere():
+            return
         session = self._session
         if session and session["state"] == STATE_RINGING \
                 and session["expires_at"] <= self._now():
@@ -981,6 +1057,8 @@ class DoorbellManager:
             "rejected": state == STATE_REJECTED,
             "push": session.get("push_summary")}
         self._cancel_expiry()
+        self._cancel_ring_repeats(session["session_id"])
+        self._cancel_answered_elsewhere_timer()
         for webrtc_id, entry in list(self._webrtc.items()):
             if entry.get("call_session_id") == session["session_id"] \
                     and not entry.get("closed"):
@@ -1090,7 +1168,53 @@ class DoorbellManager:
             session["session_id"][:8], source, push.get("targets"),
             push.get("sent"), push.get("failed"),
             push.get("configured"))
+        self._schedule_ring_repeats(session)
         return push
+
+    def _schedule_ring_repeats(self, session: dict[str, Any]) -> None:
+        session_id = session["session_id"]
+        if session_id in self._ring_repeat_tasks:
+            return
+        tasks = []
+        for index, delay in enumerate(RING_REPEAT_DELAYS_SECONDS, 2):
+            coro = self._async_repeat_ring(session_id, delay, index)
+            hass = self.hass
+            if hass is not None and hasattr(hass, "async_create_task"):
+                task = hass.async_create_task(coro)
+            else:
+                try:
+                    task = asyncio.get_running_loop().create_task(coro)
+                except RuntimeError:
+                    coro.close()
+                    continue
+            tasks.append(task)
+        if tasks:
+            self._ring_repeat_tasks[session_id] = tasks
+
+    async def _async_repeat_ring(
+            self, session_id: str, delay: float, attempt: int) -> None:
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            return
+        session = self._session
+        if not session or session["session_id"] != session_id \
+                or session["state"] != STATE_RINGING:
+            return
+        push = await self._async_push_ring(session, attempt=attempt)
+        session["push_summary"] = push
+        _LOGGER.info(
+            "Habix Citofono: ripetizione squillo sessione=%s "
+            "attempt=%s targets=%s sent=%s failed=%s",
+            session_id[:8], attempt, push.get("targets"),
+            push.get("sent"), push.get("failed"))
+
+    def _cancel_ring_repeats(self, session_id: str | None = None) -> None:
+        ids = [session_id] if session_id else list(self._ring_repeat_tasks)
+        for sid in ids:
+            for task in self._ring_repeat_tasks.pop(sid, []):
+                if not task.done():
+                    task.cancel()
 
     async def async_handle_ring(
             self, *, source: str = "entity",
@@ -1148,6 +1272,10 @@ class DoorbellManager:
             "answered_at": session.get("answered_at"),
             "external_outcome_state":
                 session.get("external_outcome_state"),
+            "answered_elsewhere_pending_until":
+                session.get("answered_elsewhere_pending_until"),
+            "ring_min_until": session["created_at"]
+                + MIN_RING_SECONDS_BEFORE_ANSWERED_ELSEWHERE,
         }
 
     def session_state(self, user_id: str) -> dict[str, Any]:
@@ -1164,6 +1292,7 @@ class DoorbellManager:
             "active": active,
             "server_time": int(self._now()),
             "capabilities": self.capabilities(),
+            "push_diagnostics": self.push_diagnostics(),
             "session": self._session_payload(visible) if visible else None,
             "last_session": self._last_session,
         }
@@ -1257,6 +1386,28 @@ class DoorbellManager:
             collapse_key: str, priority: str = "HIGH",
             exclude_user_ids: Any = None,
     ) -> dict[str, Any]:
+        result = await self._async_push_inner(
+            data, ttl_seconds=ttl_seconds, collapse_key=collapse_key,
+            priority=priority, exclude_user_ids=exclude_user_ids)
+        self._last_push = {
+            "kind": data.get("type"),
+            "session_id": data.get("session_id"),
+            "at": int(self._now()),
+            "targets": result.get("targets", 0),
+            "sent": result.get("sent", 0),
+            "failed": result.get("failed", 0),
+            "error": result.get("error") or result.get("error_code"),
+            "configured": result.get("configured"),
+            "attempt": int(data["attempt"]) if str(
+                data.get("attempt") or "").isdigit() else 1,
+        }
+        return result
+
+    async def _async_push_inner(
+            self, data: dict[str, str], *, ttl_seconds: int,
+            collapse_key: str, priority: str = "HIGH",
+            exclude_user_ids: Any = None,
+    ) -> dict[str, Any]:
         targets = self._push_targets(exclude_user_ids)
         summary: dict[str, Any] = {
             "configured": self.capabilities()["firebase_configured"],
@@ -1270,6 +1421,7 @@ class DoorbellManager:
             _LOGGER.warning(
                 "Habix Citofono: push non inviata (%s)", err.code)
             summary["error_code"] = err.code
+            summary["error"] = err.code
             summary["failed"] = len(targets)
             return summary
         if client is None:
@@ -1277,6 +1429,7 @@ class DoorbellManager:
                 "Habix Citofono: Firebase non configurato, "
                 "suonata senza push")
             summary["failed"] = len(targets)
+            summary["error"] = "firebase_not_configured"
             return summary
         results = await asyncio.gather(*(
             client.async_send(
@@ -1287,6 +1440,7 @@ class DoorbellManager:
         for (device_id, _), result in zip(targets, results):
             if isinstance(result, Exception):
                 summary["failed"] += 1
+                summary.setdefault("error", type(result).__name__)
                 _LOGGER.warning(
                     "Habix Citofono: invio push fallito (%s)",
                     type(result).__name__)
@@ -1295,6 +1449,9 @@ class DoorbellManager:
                 summary["sent"] += 1
             else:
                 summary["failed"] += 1
+                summary.setdefault(
+                    "error", result["error_code"]
+                    or f"HTTP {result['status']}")
                 _LOGGER.warning(
                     "Habix Citofono: push rifiutata da FCM "
                     "(HTTP %s, %s)", result["status"],
@@ -1308,7 +1465,8 @@ class DoorbellManager:
         return summary
 
     async def _async_push_ring(
-            self, session: dict[str, Any]) -> dict[str, Any]:
+            self, session: dict[str, Any],
+            attempt: int = 1) -> dict[str, Any]:
         caps = self.capabilities()
         ttl = max(0, int(session["expires_at"] - self._now()))
         return await self._async_push(
@@ -1320,6 +1478,8 @@ class DoorbellManager:
                 "body": "Qualcuno sta suonando",
                 "expires_at": str(session["expires_at"]),
                 "ring_count": str(session["ring_count"]),
+                "attempt": str(attempt),
+                "created_at": str(session["created_at"]),
                 "snapshot_available":
                     str(caps["snapshot_configured"]).lower(),
                 "camera_available":
@@ -1488,6 +1648,9 @@ class DoorbellManager:
         if session.get("answered_push_sent") \
                 or session.get("answered_from"):
             return False
+        session.pop("answered_elsewhere_pending_until", None)
+        session["answered_elsewhere"] = False
+        self._cancel_answered_elsewhere_timer()
         session["answered_from"] = "phone"
         session["answered_by_user_id"] = user_id
         session["answered_by_device_id"] = device_id

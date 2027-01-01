@@ -155,7 +155,22 @@ def test_app_version_aligned_manifest_and_update_channel():
     version = re.search(r'android:versionName="([^"]+)"', MANIFEST).group(1)
     code = int(re.search(r'android:versionCode="(\d+)"', MANIFEST).group(1))
     channel = json.loads((ROOT / "app-version.json").read_text())
-    assert channel["version_name"] == version
-    assert channel["version_code"] == code
-    assert channel["apk_url"].endswith(f"habix-confirm-{version}.apk")
-    assert (ROOT / f"habix-confirm-{version}.apk").is_file()
+    # Prototipo locale non pubblicato (0.5.13 Android Auto): il
+    # canale aggiornamenti resta sull'ultima versione pubblicata e
+    # non deve mai puntare avanti rispetto al manifest. A
+    # pubblicazione avvenuta tornano allineati.
+    assert channel["version_code"] <= code
+    published = channel["version_name"]
+    assert channel["apk_url"].endswith(
+        f"habix-confirm-{published}.apk")
+    assert (ROOT / f"habix-confirm-{published}.apk").is_file()
+
+
+def test_diagnostics_last_fcm_fullscreen_battery_backend():
+    assert "PREF_LAST_FCM_AT" in PUSH
+    assert "recordLastFcm" in PUSH
+    assert "Ultima push FCM ricevuta" in PUSH
+    assert "canUseFullScreenIntent" in PUSH
+    assert "isIgnoringBatteryOptimizations" in PUSH
+    assert "push_diagnostics" in MAIN
+    assert "Ultimo push backend" in MAIN

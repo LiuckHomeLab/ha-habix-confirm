@@ -432,7 +432,14 @@ async def main():
     assert session["name"] == "Citofono ingresso"
     assert result["push"] == {
         "configured": True, "targets": 2, "sent": 1, "failed": 1,
-        "unregistered_removed": 1}
+        "unregistered_removed": 1, "error": "UNREGISTERED"}
+    diag = manager.session_state("user-anna")["push_diagnostics"]
+    assert diag["kind"] == "habix_doorbell_ring"
+    assert diag["targets"] == 2 and diag["sent"] == 1
+    assert diag["failed"] == 1 and diag["error"] == "UNREGISTERED"
+    assert diag["attempt"] == 1 and diag["at"]
+    assert len(manager._ring_repeat_tasks[session["session_id"]]) == 2
+    assert db.RING_REPEAT_DELAYS_SECONDS == (3, 8)
     assert set(manager.fcm_tokens) == {"dev-1"}
     token_post = next(p for p in http.posts
                       if "oauth2.googleapis.com" in p["url"])
@@ -621,6 +628,18 @@ async def main():
         "new_state": State("accepted_call",
                            {"timestamp_iso": now_iso,
                             "message": "Chiamata accettata"})})
+    pending_state = manager.session_state("user-anna")
+    assert pending_state["active"]  # squillo minimo 25 s
+    assert pending_state["session"]["state"] == "ringing"
+    assert pending_state["session"][
+        "answered_elsewhere_pending_until"]
+    await asyncio.sleep(0.05)
+    assert [p for p in http.posts if p["json"] and
+            p["json"]["message"]["data"].get("type")
+            == "habix_doorbell_answered"
+            and p["json"]["message"]["data"].get("session_id")
+            == outcome_id] == []
+    CLOCK[0] += 25
     answered_state = manager.session_state("user-anna")
     assert not answered_state["active"]
     assert answered_state["session"]["state"] == "answered_elsewhere"
@@ -638,7 +657,7 @@ async def main():
         "Citofono: risposto da casa"
     assert answered_push[0]["json"]["message"]["data"][
         "answered_from"] == "home"
-    CLOCK[0] += 121
+    CLOCK[0] += 96
     manager.session_state("user-anna")
     await asyncio.sleep(0.05)
     missed = [p for p in http.posts if p["json"] and
@@ -747,11 +766,16 @@ async def main():
             "timestamp_iso": datetime.fromtimestamp(
                 CLOCK[0], timezone.utc).isoformat()})})
     await asyncio.sleep(0.05)
+    assert manager3.session_state("user-anna")["active"]
+    assert pushes(http2, "habix_doorbell_answered", ring_b_id) == []
+    CLOCK[0] += 25
+    assert not manager3.session_state("user-anna")["active"]
+    await asyncio.sleep(0.05)
     answered_b = pushes(http2, "habix_doorbell_answered", ring_b_id)
     assert len(answered_b) == 2
     assert {m["data"]["title"] for m in answered_b} == {
         "Citofono: risposto da casa"}
-    CLOCK[0] += 121
+    CLOCK[0] += 96
     manager3.session_state("user-anna")
     await asyncio.sleep(0.05)
     assert pushes(http2, "habix_doorbell_missed", ring_b_id) == []
@@ -944,6 +968,8 @@ async def main():
         "entity_id": "sensor.esito_custom",
         "old_state": State("suona"),
         "new_state": State("interno")})
+    assert configured.session_state("user-anna")["active"]
+    CLOCK[0] += 25
     assert configured.session_state("user-anna")["session"][
         "state"] == "answered_elsewhere"
     assert custom_ring["session"]["session_id"]

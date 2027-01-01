@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto: app a template (Car App Library), categoria IOT
+     dichiarata nel manifest sul CarAppService. -->
+<automotiveApp>
+    <uses name="template" />
+</automotiveApp>

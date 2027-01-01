@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.os.PowerManager;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
@@ -58,6 +59,12 @@ final class DoorbellPush {
             "doorbell_fcm_status_ok";
     private static final String PREF_STATUS_AT =
             "doorbell_fcm_status_at";
+    private static final String PREF_LAST_FCM_AT =
+            "doorbell_last_fcm_at";
+    private static final String PREF_LAST_FCM_TYPE =
+            "doorbell_last_fcm_type";
+    private static final String PREF_LAST_FCM_SESSION =
+            "doorbell_last_fcm_session";
 
     private static final AtomicBoolean IN_FLIGHT =
             new AtomicBoolean(false);
@@ -79,6 +86,7 @@ final class DoorbellPush {
     static boolean handleData(Context ctx, Map<String, String> data,
                               String fallbackTitle,
                               String fallbackBody) {
+        recordLastFcm(ctx, data);
         // Esito (aperto/rifiutato/scaduto, magari da un altro
         // telefono): la notifica di squillo si chiude; la
         // schermata chiamata aperta lo vede dal poll di sessione.
@@ -111,6 +119,28 @@ final class DoorbellPush {
         DoorbellNotifications.showIncoming(ctx, sessionId, title,
                 body, data.get("ha_path"));
         return true;
+    }
+
+    private static void recordLastFcm(Context ctx,
+                                      Map<String, String> data) {
+        try {
+            String type = data == null ? null : data.get("type");
+            String session = data == null
+                    ? null : data.get("session_id");
+            HabixApi.prefs(ctx).edit()
+                    .putLong(PREF_LAST_FCM_AT,
+                            System.currentTimeMillis())
+                    .putString(PREF_LAST_FCM_TYPE,
+                            type == null ? "sconosciuto" : type)
+                    .putString(PREF_LAST_FCM_SESSION,
+                            session == null ? "" : session)
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+        Runnable listener = statusListener;
+        if (listener != null) {
+            try { listener.run(); } catch (Throwable ignored) { }
+        }
     }
 
     private static void showMissed(Context ctx,
@@ -451,6 +481,45 @@ final class DoorbellPush {
                 .append(notificationsGranted
                         ? "concesso" : "NON concesso")
                 .append('\n');
+        sb.append("Schermo intero (full-screen): ")
+                .append(DoorbellNotifications
+                        .canUseFullScreenIntent(ctx)
+                        ? "consentito" : "NON consentito")
+                .append('\n');
+        boolean batteryExempt = false;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(
+                    Context.POWER_SERVICE);
+            batteryExempt = pm != null
+                    && pm.isIgnoringBatteryOptimizations(
+                            ctx.getPackageName());
+        } catch (Throwable ignored) {
+        }
+        sb.append("Ottimizzazione batteria: ")
+                .append(batteryExempt
+                        ? "esclusa (ok)"
+                        : "ATTIVA (può ritardare le push)")
+                .append('\n');
+        long lastFcmAt = prefs.getLong(PREF_LAST_FCM_AT, 0);
+        sb.append("Ultima push FCM ricevuta: ");
+        if (lastFcmAt <= 0) {
+            sb.append("mai");
+        } else {
+            sb.append(new SimpleDateFormat(
+                    "dd/MM HH:mm:ss", Locale.ITALY)
+                    .format(new Date(lastFcmAt)));
+            String type = prefs.getString(PREF_LAST_FCM_TYPE, null);
+            if (type != null && !type.isEmpty()) {
+                sb.append(" · ").append(type);
+            }
+            String sess = prefs.getString(
+                    PREF_LAST_FCM_SESSION, null);
+            if (sess != null && sess.length() >= 8) {
+                sb.append(" · sessione ")
+                        .append(sess.substring(0, 8));
+            }
+        }
+        sb.append('\n');
         String status = prefs.getString(PREF_STATUS, null);
         long at = prefs.getLong(PREF_STATUS_AT, 0);
         sb.append("Ultimo esito: ");

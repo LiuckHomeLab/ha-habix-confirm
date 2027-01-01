@@ -31,6 +31,7 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -128,7 +129,12 @@ public class MainActivity extends Activity {
     private Button notificationButton;
     private TextView widgetStatus;
     private LinearLayout widgetShortcutsBox;
+    private TextView carStatus;
+    private LinearLayout carStateBox;
+    private LinearLayout carShortcutsBox;
     private TextView doorbellStatus;
+    private volatile String doorbellBackendDiag = "";
+    private volatile boolean doorbellBackendDiagInFlight;
     private Button doorbellRegisterButton;
     private Button doorbellNotificationButton;
     private TextView identityStatus;
@@ -272,7 +278,9 @@ public class MainActivity extends Activity {
             }
             doorbellStatus.setText(DoorbellPush.diagnosticText(
                     this, appVersionName(),
-                    notificationPermissionGranted()));
+                    notificationPermissionGranted())
+                    + doorbellBackendDiag);
+            refreshDoorbellBackendDiag();
             boolean ok = DoorbellPush.lastStatusOk(this);
             doorbellStatus.setTextColor(ok ? GREEN : MUTED);
             if (doorbellSummary != null) {
@@ -303,6 +311,48 @@ public class MainActivity extends Activity {
                     ? "Registrazione in corso…"
                     : "Registra / Riprova token citofono");
         });
+    }
+
+    private void refreshDoorbellBackendDiag() {
+        if (!isPaired() || doorbellBackendDiagInFlight) return;
+        doorbellBackendDiagInFlight = true;
+        new Thread(() -> {
+            String text;
+            try {
+                JSONObject session = HabixApi.doorbellSession(this);
+                JSONObject diag = session.optJSONObject(
+                        "push_diagnostics");
+                if (diag == null) {
+                    text = "\nUltimo push backend: non disponibile "
+                            + "(aggiorna Habix Confirm in HA)";
+                } else {
+                    long at = diag.optLong("at", 0);
+                    String when = at > 0 ? new java.text
+                            .SimpleDateFormat("dd/MM HH:mm:ss",
+                                    java.util.Locale.ITALY)
+                            .format(new java.util.Date(at * 1000L))
+                            : "mai";
+                    String error = diag.optString("error", "");
+                    text = "\nUltimo push backend: " + when
+                            + " · " + diag.optString("kind", "-")
+                            + " · destinatari "
+                            + diag.optInt("targets", 0)
+                            + " · inviati " + diag.optInt("sent", 0)
+                            + " · falliti "
+                            + diag.optInt("failed", 0)
+                            + (error.isEmpty() || "null".equals(error)
+                                    ? "" : " · errore " + error);
+                }
+            } catch (Exception e) {
+                text = "\nUltimo push backend: non leggibile ("
+                        + e.getClass().getSimpleName() + ")";
+            }
+            doorbellBackendDiagInFlight = false;
+            if (!text.equals(doorbellBackendDiag)) {
+                doorbellBackendDiag = text;
+                refreshDoorbellStatus();
+            }
+        }).start();
     }
 
     /** Permesso notifiche (Android 13+) per l'avviso aggiornamento:
@@ -540,7 +590,9 @@ public class MainActivity extends Activity {
             prefs.edit().putInt("ui_tab", tab).apply();
             if (tab == 1) {
                 runOptional(this::refreshDoorbellStatus);
-            } else if (tab == 2) {
+            } else if (tab == 2 || tab == 3) {
+                // Widget e sezione Auto (in Impostazioni) leggono
+                // bootstrap shortcut e payload Casa aggiornati.
                 runOptional(this::refreshWidgetSection);
             }
         }
@@ -892,6 +944,45 @@ public class MainActivity extends Activity {
         identityButton.setOnClickListener(v -> activateAuthMethod());
         identityCard.addView(identityButton);
         settingsPage.addView(identityCard);
+
+        // --- Android Auto: cosa mostrare sullo schermo dell'auto
+        LinearLayout carCard = card();
+        carCard.addView(sectionLabel("Android Auto"));
+        carStatus = text(
+                "Shortcut e stato casa sullo schermo dell'auto. "
+                        + "Un elemento compare solo se Home Assistant "
+                        + "ha la sorgente: allarme, basculante, "
+                        + "consumo, cancelletto e temperature si "
+                        + "scelgono in Home Assistant (pannello Habix "
+                        + "Confirm), le luci accese sono contate da "
+                        + "sole, i rifiuti arrivano da Rifiuti.",
+                15, MUTED, false);
+        LinearLayout.LayoutParams carLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        carLp.setMargins(0, dp(10), 0, 0);
+        carStatus.setLayoutParams(carLp);
+        carCard.addView(carStatus);
+        carStateBox = new LinearLayout(this);
+        carStateBox.setOrientation(LinearLayout.VERTICAL);
+        carCard.addView(carStateBox);
+        TextView carShortcutsLabel = sectionLabel(
+                "Shortcut in auto (max " + CarPrefs.MAX_SHORTCUTS + ")");
+        LinearLayout.LayoutParams cslLp =
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        cslLp.setMargins(0, dp(16), 0, 0);
+        carShortcutsLabel.setLayoutParams(cslLp);
+        carCard.addView(carShortcutsLabel);
+        carShortcutsBox = new LinearLayout(this);
+        carShortcutsBox.setOrientation(LinearLayout.VERTICAL);
+        carCard.addView(carShortcutsBox);
+        Button refreshCar = ghostButton("Aggiorna elenco shortcut", TEXT);
+        refreshCar.setOnClickListener(v -> refreshWidgetSection());
+        carCard.addView(refreshCar);
+        settingsPage.addView(carCard);
+        refreshCarSection(Widgets.cachedBootstrap(this), "");
 
         // --- Aggiornamenti
         LinearLayout updateCard = card();
@@ -2012,6 +2103,7 @@ public class MainActivity extends Activity {
             widgetStatus.setText("Abbina il telefono per usare i widget "
                     + "lista spesa e shortcut.");
             widgetShortcutsBox.removeAllViews();
+            refreshCarSection(null, "Telefono non abbinato.");
             return;
         }
         inBackground(() -> {
@@ -2050,7 +2142,128 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ------------------------------------------------------ Android Auto
+
+    /** Riga con interruttore per la sezione Auto. */
+    private LinearLayout carToggleRow(String label, boolean checked,
+                                      java.util.function.Consumer<Boolean>
+                                              onChange) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(8), 0, 0);
+        row.setLayoutParams(lp);
+        TextView text = text(label, 15, TEXT, false);
+        text.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(text);
+        Switch toggle = new Switch(this);
+        toggle.setChecked(checked);
+        toggle.setOnCheckedChangeListener(
+                (button, isChecked) -> onChange.accept(isChecked));
+        row.addView(toggle);
+        row.setOnClickListener(v -> toggle.setChecked(!toggle.isChecked()));
+        return row;
+    }
+
+    /**
+     * Sezione Auto in Impostazioni: interruttori elementi di stato
+     * (tutti attivi di default, mostrati in auto solo se la sorgente
+     * esiste in Home Assistant) e scelta shortcut dal bootstrap
+     * (default: primi 6; scelta salvata sul telefono).
+     */
+    private void refreshCarSection(JSONObject boot, String problem) {
+        if (carStateBox == null || carShortcutsBox == null) {
+            return;
+        }
+        main.post(() -> {
+            if (carStateBox == null) {
+                return;
+            }
+            String[][] stateLabels = {
+                    {CarPrefs.ALARM, "Allarme"},
+                    {CarPrefs.LIGHTS, "Luci accese"},
+                    {CarPrefs.POWER, "Consumo"},
+                    {CarPrefs.GARAGE, "Basculante"},
+                    {CarPrefs.GATE, "Cancelletto"},
+                    {CarPrefs.TEMPERATURES, "Temperature"},
+                    {CarPrefs.WASTE, "Rifiuti"},
+            };
+            carStateBox.removeAllViews();
+            for (String[] entry : stateLabels) {
+                String key = entry[0];
+                carStateBox.addView(carToggleRow(entry[1],
+                        CarPrefs.showState(this, key),
+                        checked -> CarPrefs.setShowState(
+                                this, key, checked)));
+            }
+            carShortcutsBox.removeAllViews();
+            JSONArray shortcuts = boot == null ? null
+                    : boot.optJSONArray("shortcuts");
+            if (!isPaired()) {
+                carShortcutsBox.addView(text(
+                        "Abbina il telefono per scegliere gli shortcut.",
+                        14, MUTED, false));
+                return;
+            }
+            if (shortcuts == null || shortcuts.length() == 0) {
+                carShortcutsBox.addView(text(
+                        problem.isEmpty()
+                                ? "Nessuno shortcut ancora: creane uno "
+                                        + "in Home Assistant."
+                                : problem,
+                        14, MUTED, false));
+                return;
+            }
+            int selected = CarPrefs.selectedShortcutIds(
+                    this, shortcuts).size();
+            TextView summary = text(
+                    selected + " di " + CarPrefs.MAX_SHORTCUTS
+                            + " scelti per l'auto."
+                            + (problem.isEmpty() ? ""
+                                    : " " + problem
+                                            + " Ultimi dati noti."),
+                    14, MUTED, false);
+            LinearLayout.LayoutParams sumLp =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            sumLp.setMargins(0, dp(8), 0, 0);
+            summary.setLayoutParams(sumLp);
+            carShortcutsBox.addView(summary);
+            for (int i = 0; i < shortcuts.length(); i++) {
+                JSONObject item = shortcuts.optJSONObject(i);
+                if (item == null) {
+                    continue;
+                }
+                String id = item.optString("id", "");
+                if (id.isEmpty()) {
+                    continue;
+                }
+                String label = item.optString("name", "Shortcut")
+                        + (item.optBoolean(
+                                "requires_fingerprint", false)
+                                ? " · conferma identità" : "");
+                carShortcutsBox.addView(carToggleRow(label,
+                        CarPrefs.isShortcutSelected(this, id, shortcuts),
+                        checked -> {
+                            if (!CarPrefs.toggleShortcut(
+                                    this, id, shortcuts)) {
+                                toast("Massimo " + CarPrefs.MAX_SHORTCUTS
+                                        + " shortcut in auto: "
+                                        + "deselezionane uno prima.");
+                            }
+                            refreshCarSection(boot, problem);
+                        }));
+            }
+        });
+    }
+
     private void showWidgetSection(JSONObject boot, String problem) {
+        refreshCarSection(boot, problem);
         if (widgetStatus == null) {
             return;
         }
