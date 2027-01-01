@@ -150,12 +150,17 @@ minuti). Permesso notifiche Android 13+ chiesto una volta senza
 bloccare l'app: se negato, niente notifica ma controllo manuale
 invariato.
 
-## Widget Casa: backend telefono
+## Widget Casa e Android Auto: backend telefono
 
 Opzioni generiche dell'integrazione (config flow, opzioni o card
-«Widget Casa» del pannello, solo amministratore): `alarm_entity`
-(selettore allarme) e `garage_cover_entity` (selettore cover),
-nessun default personale.
+«Widget Casa e Android Auto» del pannello, solo amministratore):
+`alarm_entity` (allarme), `garage_cover_entity` (basculante),
+`power_entity` (sensore potenza per il consumo in auto),
+`gate_lock_entity` (serratura cancelletto) e
+`temperature_entities` (lista climate/sensori temperatura,
+opzionale), nessun default personale. Le luci accese in auto sono
+contate da sole (`light.*`), solo se esistono luci in Home
+Assistant.
 
 Endpoint autenticati con il token del telefono abbinato (utente dal
 device, mai un parametro):
@@ -164,10 +169,29 @@ device, mai un parametro):
   `hass.data["serit_rifiuti"]["phone_api"].async_summary(user_id)`,
   `reminders` da
   `hass.data["reminder_hub"]["phone_api"].async_summary(user_id)` e
-  `home.alarm`/`home.garage`
+  `home.alarm`/`home.garage`/`home.gate`/`home.power`/
+  `home.lights`/`home.temperatures`
   (`available/configured/entity_id/name/state/label/tone`, etichette
-  italiane). Moduli assenti o entità non configurate ⇒ sezione
-  `available: false` / «Non configurato», mai rotture.
+  italiane; consumo normalizzato in W/kW, temperature in °C) e
+  `car` con le stesse sezioni più `waste`, per Android Auto.
+  Moduli assenti o entità non configurate ⇒ sezione
+  `available: false` / «Non configurato», mai rotture: in auto un
+  elemento senza sorgente non viene proprio mostrato.
+
+**Android Auto (app 0.5.13, prototipo locale non pubblicato)**:
+categoria IOT via Car App Library (`app` + `app-projected` 1.4.0,
+build senza Gradle con `tools/car_build.py`, cache `.car-cache/`
+non committata; Firebase, se presente, risolto nello stesso grafo).
+Schermata auto a template: shortcut scelti sul telefono (sezione
+**Android Auto** in Impostazioni: interruttori elementi di stato,
+tutti attivi di default, e scelta shortcut max 6, default i primi
+6) con conferma prima dell'esecuzione ed esito, più stato casa
+solo per le sezioni `available`. Aggiornamento all'apertura e ogni
+30 secondi. Finché il prototipo non viene pubblicato,
+`app-version.json` e il download dal pannello restano a 0.5.12.
+Prova in auto reale: app installata a mano fuori dal Play Store,
+serve modalità sviluppatore Android Auto con «origini sconosciute»
+attive, altrimenti l'app non compare sullo schermo dell'auto.
 - `POST /api/habix_confirm/phone/waste/out` e `.../waste/returned`
   — delegano al `phone_api` Rifiuti (idempotenti lato modulo).
 - `POST /api/habix_confirm/phone/reminders/{id}/done` e

@@ -4,3 +4,6 @@ app/google-services.json
 .firebase-cache/
 # Chiave di firma locale.
 habix-confirm-prototype.keystore
+# Cache AAR/JAR Maven Android Auto (+Firebase): mai nel repo.
+.car-cache/
+build/

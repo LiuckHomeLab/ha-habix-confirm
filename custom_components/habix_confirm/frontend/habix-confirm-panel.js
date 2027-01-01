@@ -1,4 +1,4 @@
-// Habix Confirm Panel v0.2.8
+// Habix Confirm Panel v0.2.9
 // Pannello utente per tutti (non solo admin), voce "Habix Confirm"
 // sempre visibile in barra laterale: ognuno scarica l'app Android,
 // abbina il proprio telefono con codice monouso generato da solo e
@@ -685,40 +685,73 @@ class HabixConfirmPanel extends HTMLElement {
           `${c.entity_id === current ? " selected" : ""}>` +
           `${esc(c.name)}</option>`).join("");
     };
-    const alarm = "alarm_entity" in draft
-      ? draft.alarm_entity : home.alarm_entity || "";
-    const garage = "garage_cover_entity" in draft
-      ? draft.garage_cover_entity : home.garage_cover_entity || "";
+    const multiOptions = (candidates, current) => {
+      const selected = new Set(current || []);
+      const list = [...(candidates || [])];
+      for (const entityId of selected)
+        if (!list.some((c) => c.entity_id === entityId))
+          list.unshift({ entity_id: entityId, name: entityId });
+      return list.map((c) => `<option value="${esc(c.entity_id)}"` +
+        `${selected.has(c.entity_id) ? " selected" : ""}>` +
+        `${esc(c.name)}</option>`).join("");
+    };
+    const pick = (key) => key in draft ? draft[key] : home[key] || "";
+    const temperatures = "temperature_entities" in draft
+      ? draft.temperature_entities
+      : home.temperature_entities || [];
     return `
       <div class="card">
-        <h3>Widget Casa</h3>
-        <p class="muted">Allarme e basculante mostrati nel widget
-        «Casa a colpo d'occhio» dell'app Habix Home. Senza scelta il
-        widget dichiara «Non configurato».</p>
+        <h3>Widget Casa e Android Auto</h3>
+        <p class="muted">Allarme e basculante nel widget «Casa a colpo
+        d'occhio»; in Android Auto anche consumo, cancelletto e
+        temperature. Senza scelta l'elemento non viene mostrato.
+        Le luci accese sono contate da sole.</p>
         <label class="field">Allarme
           <select id="home-alarm">${options(
-            home.alarm_candidates, alarm)}</select></label>
+            home.alarm_candidates, pick("alarm_entity"))}</select></label>
         <label class="field">Basculante / garage
           <select id="home-garage">${options(
-            home.garage_candidates, garage)}</select></label>
+            home.garage_candidates,
+            pick("garage_cover_entity"))}</select></label>
+        <label class="field">Consumo istantaneo (auto)
+          <select id="home-power">${options(
+            home.power_candidates, pick("power_entity"))}</select></label>
+        <label class="field">Cancelletto (auto)
+          <select id="home-gate">${options(
+            home.gate_candidates,
+            pick("gate_lock_entity"))}</select></label>
+        <label class="field">Temperature (auto, scelta multipla)
+          <select id="home-temperatures" multiple size="5">${multiOptions(
+            home.temperature_candidates, temperatures)}</select></label>
         <button class="btn secondary" data-act="home-save">
           Salva entità Casa</button>
       </div>`;
   }
   async _saveHome() {
-    const alarm = this.shadowRoot.querySelector("#home-alarm")?.value || "";
-    const garage =
-      this.shadowRoot.querySelector("#home-garage")?.value || "";
+    const value = (id) =>
+      this.shadowRoot.querySelector(id)?.value || "";
+    const temperatures = [...(this.shadowRoot.querySelector(
+      "#home-temperatures")?.selectedOptions || [])]
+      .map((option) => option.value);
+    const draft = {
+      alarm_entity: value("#home-alarm"),
+      garage_cover_entity: value("#home-garage"),
+      power_entity: value("#home-power"),
+      gate_lock_entity: value("#home-gate"),
+      temperature_entities: temperatures,
+    };
     // Bozza conservata: un errore non cancella le scelte fatte.
-    this._homeDraft = { alarm_entity: alarm,
-      garage_cover_entity: garage };
+    this._homeDraft = draft;
     const { home } = await this._ws("set_home_entities", {
-      alarm_entity: alarm || null,
-      garage_cover_entity: garage || null,
+      alarm_entity: draft.alarm_entity || null,
+      garage_cover_entity: draft.garage_cover_entity || null,
+      power_entity: draft.power_entity || null,
+      gate_lock_entity: draft.gate_lock_entity || null,
+      temperature_entities: draft.temperature_entities,
     });
     this._status.home = home;
     this._homeDraft = null;
-    this._say("Entità Casa salvate per i widget");
+    this._say("Entità Casa salvate per widget e auto");
   }
   _activeHtml() {
     return `
@@ -1036,10 +1069,10 @@ HabixConfirmPanel.prototype._render = function () {
     this.shadowRoot.innerHTML = `<div style="font-family:system-ui,sans-serif;background:#101112;color:#F5F5F5;min-height:100%;padding:24px"><h2>Habix Confirm</h2><p style="color:#F87171">⚠️ Errore caricamento pannello: ${String(e?.message || e).replace(/[<>&"]/g, "")}</p><p>Chiudi e riapri il pannello; se resta, segnala questo messaggio.</p></div>`;
   }
 };
-const PANEL_TAG = "habix-confirm-panel-0-2-8";
+const PANEL_TAG = "habix-confirm-panel-0-2-9";
 // Alias versioni recenti (incluso 0-1-8, tag rimasto nel JS 0.1.9/0.1.10
 // mentre backend registrava 0-1-9/0-1-10: elemento ignoto = nero).
-for (const tag of [PANEL_TAG, "habix-confirm-panel-0-2-7", "habix-confirm-panel-0-2-6", "habix-confirm-panel-0-2-5", "habix-confirm-panel-0-2-4", "habix-confirm-panel-0-2-3", "habix-confirm-panel-0-2-2", "habix-confirm-panel-0-2-1",
+for (const tag of [PANEL_TAG, "habix-confirm-panel-0-2-8", "habix-confirm-panel-0-2-7", "habix-confirm-panel-0-2-6", "habix-confirm-panel-0-2-5", "habix-confirm-panel-0-2-4", "habix-confirm-panel-0-2-3", "habix-confirm-panel-0-2-2", "habix-confirm-panel-0-2-1",
     "habix-confirm-panel-0-2-0",
     "habix-confirm-panel-0-1-10",
     "habix-confirm-panel-0-1-9", "habix-confirm-panel-0-1-8",

@@ -31,6 +31,15 @@ Allarme e basculante arrivano dalle opzioni generiche
 ``alarm_entity`` / ``garage_cover_entity`` (nessun default personale):
 senza configurazione la sezione dichiara ``configured: False``.
 
+Android Auto (app 0.5.13+): lo stesso payload espone ``car`` con
+allarme, luci accese (conteggio automatico ``light.*``, solo se
+esistono luci), consumo (``power_entity``, sensore W), basculante,
+cancelletto (``gate_lock_entity``, lock), temperature
+(``temperature_entities``, lista climate/sensor opzionale) e
+rifiuti. Ogni sezione dichiara ``available``/``configured``: l'app
+mostra solo le sezioni ``available``, mai segnaposto per sorgenti
+assenti o non configurate.
+
 Questo modulo non importa Home Assistant: testabile fuori da HA con
 oggetti finti (``hass.data`` dict, ``hass.states.get``).
 """
@@ -49,6 +58,19 @@ REMINDER_DOMAIN = "reminder_hub"
 
 OPT_ALARM_ENTITY = "alarm_entity"
 OPT_GARAGE_COVER_ENTITY = "garage_cover_entity"
+OPT_POWER_ENTITY = "power_entity"
+OPT_GATE_LOCK_ENTITY = "gate_lock_entity"
+OPT_TEMPERATURE_ENTITIES = "temperature_entities"
+
+# Domini accettati per le opzioni Casa/Auto (candidati coerenti in
+# config flow, websocket e pannello).
+HOME_OPTION_DOMAINS = {
+    OPT_ALARM_ENTITY: ("alarm_control_panel",),
+    OPT_GARAGE_COVER_ENTITY: ("cover",),
+    OPT_POWER_ENTITY: ("sensor",),
+    OPT_GATE_LOCK_ENTITY: ("lock",),
+    OPT_TEMPERATURE_ENTITIES: ("climate", "sensor"),
+}
 
 # Nomi metodo accettati per la delega azioni (primo presente vince).
 WASTE_OUT_METHODS = (
@@ -96,6 +118,25 @@ _GARAGE_LABELS = {
     "unknown": ("Stato sconosciuto", "neutral"),
 }
 
+_GATE_LABELS = {
+    "locked": ("Chiuso", "ok"),
+    "unlocked": ("Aperto", "warn"),
+    "locking": ("Chiusura in corso…", "neutral"),
+    "unlocking": ("Apertura in corso…", "warn"),
+    "open": ("Aperto", "warn"),
+    "opening": ("Apertura in corso…", "warn"),
+    "closing": ("Chiusura in corso…", "neutral"),
+    "jammed": ("Bloccato", "alert"),
+    "unavailable": ("Non disponibile", "neutral"),
+    "unknown": ("Stato sconosciuto", "neutral"),
+}
+
+_ENTITY_KINDS = {
+    "alarm": ("Allarme", _ALARM_LABELS),
+    "garage": ("Basculante", _GARAGE_LABELS),
+    "gate": ("Cancelletto", _GATE_LABELS),
+}
+
 
 class PhoneHomeError(Exception):
     """Errore onesto verso il telefono, con status HTTP."""
@@ -106,22 +147,51 @@ class PhoneHomeError(Exception):
         self.message = message
 
 
-def clean_options(raw: Any) -> dict[str, str]:
-    """Opzioni Casa ripulite: solo entità non vuote, nessun default."""
-    out: dict[str, str] = {}
-    if isinstance(raw, dict):
-        for key in (OPT_ALARM_ENTITY, OPT_GARAGE_COVER_ENTITY):
-            value = raw.get(key)
-            if isinstance(value, str) and value.strip():
-                out[key] = value.strip()
+def clean_options(raw: Any) -> dict[str, Any]:
+    """Opzioni Casa/Auto ripulite: solo entità valide, no default.
+
+    ``temperature_entities`` è una lista (climate/sensor): stringhe
+    vuote, duplicati e domini diversi vengono scartati; una singola
+    stringa viene accettata come lista di uno (tolleranza verso
+    opzioni salvate a mano). Le singole entità devono stare nel
+    dominio atteso, altrimenti sono scartate invece di produrre
+    sezioni finte.
+    """
+    out: dict[str, Any] = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, domains in HOME_OPTION_DOMAINS.items():
+        if key == OPT_TEMPERATURE_ENTITIES:
+            continue
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            entity_id = value.strip()
+            if entity_id.split(".", 1)[0] in domains:
+                out[key] = entity_id
+    raw_temps = raw.get(OPT_TEMPERATURE_ENTITIES)
+    if isinstance(raw_temps, str):
+        raw_temps = [raw_temps]
+    if isinstance(raw_temps, (list, tuple)):
+        temps: list[str] = []
+        for value in raw_temps:
+            if not isinstance(value, str):
+                continue
+            entity_id = value.strip()
+            if not entity_id or entity_id in temps:
+                continue
+            if entity_id.split(".", 1)[0] in \
+                    HOME_OPTION_DOMAINS[OPT_TEMPERATURE_ENTITIES]:
+                temps.append(entity_id)
+        if temps:
+            out[OPT_TEMPERATURE_ENTITIES] = temps
     return out
 
 
 def entity_payload(state: Any, entity_id: str | None,
                    kind: str) -> dict[str, Any]:
-    """Sezione allarme/basculante con etichetta italiana e tono."""
-    default_name = "Allarme" if kind == "alarm" else "Basculante"
-    labels = _ALARM_LABELS if kind == "alarm" else _GARAGE_LABELS
+    """Sezione allarme/basculante/cancelletto, etichetta e tono."""
+    default_name, labels = _ENTITY_KINDS.get(
+        kind, ("Casa", _GARAGE_LABELS))
     if not entity_id:
         return {
             "available": False,
@@ -157,6 +227,195 @@ def entity_payload(state: Any, entity_id: str | None,
         "state": state_text,
         "label": label,
         "tone": tone,
+    }
+
+
+def _number(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _italian_number(value: float, decimals: int = 0) -> str:
+    text = f"{value:,.{decimals}f}"
+    return text.replace(",", " ").replace(".", ",")
+
+
+def power_payload(state: Any,
+                  entity_id: str | None) -> dict[str, Any]:
+    """Consumo istantaneo da sensore potenza, normalizzato in W."""
+    base = {
+        "available": False,
+        "configured": bool(entity_id),
+        "entity_id": entity_id,
+        "name": "Consumo",
+        "state": None,
+        "value_w": None,
+        "label": "Non configurato" if not entity_id
+        else "Entità non trovata",
+        "tone": "neutral",
+    }
+    if not entity_id or state is None:
+        return base
+    attrs = getattr(state, "attributes", None) or {}
+    base["name"] = str(attrs.get("friendly_name") or "Consumo")
+    raw_state = getattr(state, "state", None)
+    base["state"] = str(raw_state) if raw_state is not None else None
+    value = _number(raw_state)
+    if value is None:
+        base["label"] = "Non disponibile"
+        return base
+    unit = str(attrs.get("unit_of_measurement") or "W").strip()
+    factor = {"w": 1.0, "kw": 1000.0, "mw": 0.001}.get(
+        unit.lower())
+    if factor is None:
+        # Unità diversa da potenza: niente conversione inventata.
+        base["label"] = "Non disponibile"
+        return base
+    watts = value * factor
+    base.update({
+        "available": True,
+        "value_w": round(watts, 1),
+        "label": (f"{_italian_number(watts)} W" if abs(watts) < 1000
+                  else f"{_italian_number(watts / 1000, 2)} kW"),
+        "tone": "neutral",
+    })
+    return base
+
+
+def _all_states(states: Any, domain: str) -> list[Any]:
+    """Stati di un dominio: async_all HA, fallback tollerante."""
+    if states is None:
+        return []
+    async_all = getattr(states, "async_all", None)
+    if callable(async_all):
+        try:
+            return list(async_all(domain) or [])
+        except Exception:  # noqa: BLE001
+            return []
+    all_states = getattr(states, "all", None)
+    if callable(all_states):
+        try:
+            return [
+                state for state in (all_states() or [])
+                if str(getattr(state, "entity_id", ""))
+                .startswith(domain + ".")]
+        except Exception:  # noqa: BLE001
+            return []
+    return []
+
+
+def lights_payload(states: Any) -> dict[str, Any]:
+    """Luci accese: conteggio automatico light.*, nessuna opzione.
+
+    Nessuna luce in Home Assistant => ``configured``/``available``
+    False e l'app non mostra la riga. Luci presenti ma tutte
+    indisponibili: configurate, non disponibili.
+    """
+    lights = _all_states(states, "light")
+    on_names: list[str] = []
+    known = 0
+    for state in lights:
+        state_text = str(getattr(state, "state", "") or "")
+        if state_text in ("unavailable", "unknown", ""):
+            continue
+        known += 1
+        if state_text == "on":
+            attrs = getattr(state, "attributes", None) or {}
+            name = attrs.get("friendly_name") or getattr(
+                state, "entity_id", None)
+            if name:
+                on_names.append(str(name))
+    on_names.sort(key=str.lower)
+    total = len(lights)
+    if total == 0:
+        label = "Nessuna luce"
+    elif known == 0:
+        label = "Non disponibile"
+    elif not on_names:
+        label = "Tutte spente"
+    elif len(on_names) == 1:
+        label = "1 accesa"
+    else:
+        label = f"{len(on_names)} accese"
+    return {
+        "available": known > 0,
+        "configured": total > 0,
+        "entity_id": None,
+        "name": "Luci",
+        "state": "on" if on_names else "off" if known else None,
+        "on_count": len(on_names),
+        "total_count": total,
+        "on_names": on_names[:8],
+        "label": label,
+        "tone": "warn" if on_names else "ok" if known else "neutral",
+    }
+
+
+def _temperature_item(state: Any, entity_id: str) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "available": False,
+        "configured": True,
+        "entity_id": entity_id,
+        "name": entity_id,
+        "state": None,
+        "value_c": None,
+        "label": "Non disponibile",
+        "tone": "neutral",
+    }
+    if state is None:
+        item["label"] = "Entità non trovata"
+        return item
+    attrs = getattr(state, "attributes", None) or {}
+    item["name"] = str(attrs.get("friendly_name") or entity_id)
+    raw_state = getattr(state, "state", None)
+    item["state"] = str(raw_state) if raw_state is not None else None
+    if entity_id.startswith("climate."):
+        value = _number(attrs.get("current_temperature"))
+        unit = str(attrs.get("temperature_unit") or "°C")
+    else:
+        value = _number(raw_state)
+        unit = str(attrs.get("unit_of_measurement") or "°C")
+    if value is None:
+        return item
+    if unit in ("°F", "F"):
+        value = (value - 32) * 5 / 9
+    elif unit not in ("°C", "C"):
+        return item
+    item.update({
+        "available": True,
+        "value_c": round(value, 1),
+        "label": f"{_italian_number(value, 1)} °C",
+    })
+    return item
+
+
+def temperatures_payload(states: Any,
+                         entity_ids: Any) -> dict[str, Any]:
+    """Temperature scelte (climate/sensor); vuota = non configurata."""
+    ids = entity_ids if isinstance(entity_ids, list) else []
+    items = []
+    for entity_id in ids:
+        state = None
+        if states is not None:
+            try:
+                state = states.get(entity_id)
+            except Exception:  # noqa: BLE001
+                state = None
+        items.append(_temperature_item(state, entity_id))
+    return {
+        "available": any(item["available"] for item in items),
+        "configured": bool(ids),
+        "name": "Temperature",
+        "label": " · ".join(
+            f"{item['name']} {item['label']}"
+            for item in items if item["available"]),
+        "tone": "neutral",
+        "items": items,
     }
 
 
@@ -250,18 +509,32 @@ async def async_home_payload(hass: Any, options: Any,
                                  "Rifiuti")
     reminders = await module_summary(hass, REMINDER_DOMAIN, user_id,
                                      "Promemoria")
+    home = {
+        "alarm": entity_payload(
+            _state(opts.get(OPT_ALARM_ENTITY)),
+            opts.get(OPT_ALARM_ENTITY), "alarm"),
+        "garage": entity_payload(
+            _state(opts.get(OPT_GARAGE_COVER_ENTITY)),
+            opts.get(OPT_GARAGE_COVER_ENTITY), "garage"),
+        "gate": entity_payload(
+            _state(opts.get(OPT_GATE_LOCK_ENTITY)),
+            opts.get(OPT_GATE_LOCK_ENTITY), "gate"),
+        "power": power_payload(
+            _state(opts.get(OPT_POWER_ENTITY)),
+            opts.get(OPT_POWER_ENTITY)),
+        "lights": lights_payload(states),
+        "temperatures": temperatures_payload(
+            states, opts.get(OPT_TEMPERATURE_ENTITIES)),
+    }
     return {
         "ok": True,
         "waste": waste,
         "reminders": reminders,
-        "home": {
-            "alarm": entity_payload(
-                _state(opts.get(OPT_ALARM_ENTITY)),
-                opts.get(OPT_ALARM_ENTITY), "alarm"),
-            "garage": entity_payload(
-                _state(opts.get(OPT_GARAGE_COVER_ENTITY)),
-                opts.get(OPT_GARAGE_COVER_ENTITY), "garage"),
-        },
+        "home": home,
+        # Vista Android Auto: stesse sezioni Casa + rifiuti, così
+        # l'app in auto legge un solo oggetto e mostra solo le
+        # sezioni available (niente sorgente = niente riga).
+        "car": {**home, "waste": waste},
     }
 
 

@@ -8,17 +8,26 @@
 #                    utile per build di prova senza toccare l'APK pubblicato
 # La versione si legge da app/src/main/AndroidManifest.xml. Dopo una
 # build di release, aggiorna app-version.json (versione, URL APK,
-# SHA-256) per il canale di aggiornamento in-app.
+# SHA-256) per il canale di aggiornamento in-app. Le build prototipo
+# non pubblicate (es. 0.5.13 Android Auto) NON aggiornano
+# app-version.json: il canale resta sull'ultima versione pubblicata.
 #
+# Librerie Maven senza Gradle (tools/car_build.py):
+#   Android Auto (Car App Library app + app-projected, versione
+#   fissata, override HABIX_CAR_VERSION) e' sempre inclusa: il
+#   codice auto sta nei sorgenti principali. AAR/JAR scaricati da
+#   Maven Google / Maven Central in cache locale .car-cache/
+#   (HABIX_CAR_CACHE), mai committata, SHA-1 verificato.
 # Habix Citofono / Firebase Messaging (opzionale):
 #   Se google-services.json e' presente (./google-services.json,
 #   app/google-services.json oppure $HABIX_GOOGLE_SERVICES_JSON),
-#   tools/firebase_build.py risolve le AAR Firebase da Maven,
-#   genera le risorse google-services e unisce i manifest; il
-#   sorgente app/src/fcm (servizio FCM) viene compilato in piu'.
-#   Senza quel file la build e' identica a prima: niente Firebase
-#   nell'APK, niente push, resto dell'app invariato.
-#   google-services.json e .firebase-cache/ non vanno committati.
+#   Firebase Messaging entra nello stesso grafo di risoluzione di
+#   Android Auto (dipendenze condivise una volta sola), genera le
+#   risorse google-services e il sorgente app/src/fcm viene
+#   compilato in piu'. Senza quel file: niente Firebase nell'APK,
+#   niente push, resto dell'app invariato.
+#   google-services.json, .car-cache/ e .firebase-cache/ non vanno
+#   committati.
 set -euo pipefail
 cd "$(dirname "$0")"
 TOOLCHAIN="${HABIX_TOOLCHAIN:-$PWD/toolchain}"
@@ -40,61 +49,59 @@ if [ -z "$GOOGLE_SERVICES" ] && [ -f "$PWD/app/google-services.json" ]; then
   GOOGLE_SERVICES="$PWD/app/google-services.json"
 fi
 
-MANIFEST="app/src/main/AndroidManifest.xml"
-FCM_RES_DIRS=""
-FCM_JARS=""
-FCM_PACKAGES=""
+CAR_ARGS=(
+  --main-manifest app/src/main/AndroidManifest.xml
+  --out "$OUT/libraries"
+  --cache "${HABIX_CAR_CACHE:-$PWD/.car-cache}"
+  --app-id it.habix.confirm
+  --car-version "${HABIX_CAR_VERSION:-1.4.0}"
+  --messaging-version "${HABIX_FIREBASE_MESSAGING_VERSION:-24.1.2}"
+)
 if [ -n "$GOOGLE_SERVICES" ]; then
   echo "Firebase: google-services.json presente ($GOOGLE_SERVICES), includo FCM"
-  python3 tools/firebase_build.py \
-    --google-services "$GOOGLE_SERVICES" \
-    --main-manifest app/src/main/AndroidManifest.xml \
-    --fragment app/src/fcm/AndroidManifest.fragment.xml \
-    --out "$OUT/firebase" \
-    --cache "${HABIX_FIREBASE_CACHE:-$PWD/.firebase-cache}" \
-    --app-id it.habix.confirm \
-    --messaging-version "${HABIX_FIREBASE_MESSAGING_VERSION:-24.1.2}"
-  # shellcheck disable=SC1091
-  . "$OUT/firebase/inputs.sh"
-  MANIFEST="$FCM_MANIFEST"
+  CAR_ARGS+=(
+    --google-services "$GOOGLE_SERVICES"
+    --fcm-fragment app/src/fcm/AndroidManifest.fragment.xml
+  )
 else
   echo "Firebase: google-services.json assente, build senza FCM (push citofono non attiva)"
 fi
+python3 tools/car_build.py "${CAR_ARGS[@]}"
+# shellcheck disable=SC1091
+. "$OUT/libraries/inputs.sh"
+MANIFEST="$LIB_MANIFEST"
 
 "$BT/aapt2" compile --dir app/src/main/res -o "$OUT/res.zip"
 RES_ZIPS=("$OUT/res.zip")
-if [ -n "$FCM_RES_DIRS" ]; then
-  IFS=':' read -ra _res_dirs <<< "$FCM_RES_DIRS"
+if [ -n "$LIB_RES_DIRS" ]; then
+  IFS=':' read -ra _res_dirs <<< "$LIB_RES_DIRS"
   _i=0
   for _dir in "${_res_dirs[@]}"; do
     _i=$((_i + 1))
-    "$BT/aapt2" compile --dir "$_dir" -o "$OUT/res-fcm-$_i.zip"
-    RES_ZIPS+=("$OUT/res-fcm-$_i.zip")
+    "$BT/aapt2" compile --dir "$_dir" -o "$OUT/res-lib-$_i.zip"
+    RES_ZIPS+=("$OUT/res-lib-$_i.zip")
   done
 fi
 LINK_ARGS=(-o "$OUT/base.apk" -I "$ANDROID_JAR"
   --manifest "$MANIFEST" --java "$OUT/gen")
-if [ -n "$FCM_PACKAGES" ]; then
-  LINK_ARGS+=(--extra-packages "$FCM_PACKAGES" --auto-add-overlay)
+if [ -n "$LIB_PACKAGES" ]; then
+  LINK_ARGS+=(--extra-packages "$LIB_PACKAGES" --auto-add-overlay)
 fi
 "$BT/aapt2" link "${LINK_ARGS[@]}" "${RES_ZIPS[@]}"
 
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
-CLASSPATH="$ANDROID_JAR"
 if [ -n "$GOOGLE_SERVICES" ]; then
   find app/src/fcm/java -name '*.java' >> "$OUT/sources.txt"
-  CLASSPATH="$ANDROID_JAR:$FCM_JARS"
 fi
-"$JAVA_HOME/bin/javac" -encoding UTF-8 -source 8 -target 8 -classpath "$CLASSPATH" \
+"$JAVA_HOME/bin/javac" -encoding UTF-8 -source 8 -target 8 \
+  -classpath "$ANDROID_JAR:$LIB_JARS" \
   -d "$OUT/classes" @"$OUT/sources.txt"
 
 D8_INPUTS=()
 while IFS= read -r _class; do D8_INPUTS+=("$_class"); done \
   < <(find "$OUT/classes" -name '*.class')
-if [ -n "$FCM_JARS" ]; then
-  IFS=':' read -ra _jars <<< "$FCM_JARS"
-  D8_INPUTS+=("${_jars[@]}")
-fi
+IFS=':' read -ra _jars <<< "$LIB_JARS"
+D8_INPUTS+=("${_jars[@]}")
 "$BT/d8" --lib "$ANDROID_JAR" --min-api 28 --output "$OUT/dex" \
   "${D8_INPUTS[@]}"
 

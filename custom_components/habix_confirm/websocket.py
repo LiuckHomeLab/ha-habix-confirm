@@ -15,52 +15,100 @@ from homeassistant.core import HomeAssistant, callback
 
 from .const import APP_APK_URL, APP_VERSION, DOMAIN, PAIRING_TTL_SECONDS
 from .phone_home import (
-    OPT_ALARM_ENTITY, OPT_GARAGE_COVER_ENTITY, clean_options,
+    HOME_OPTION_DOMAINS, OPT_ALARM_ENTITY, OPT_GARAGE_COVER_ENTITY,
+    OPT_GATE_LOCK_ENTITY, OPT_POWER_ENTITY, OPT_TEMPERATURE_ENTITIES,
+    clean_options,
 )
+
+_HOME_SINGLE_KEYS = (OPT_ALARM_ENTITY, OPT_GARAGE_COVER_ENTITY,
+                     OPT_POWER_ENTITY, OPT_GATE_LOCK_ENTITY)
+
+
+def _candidates(hass, domain, predicate=None) -> list[dict]:
+    try:
+        states = hass.states.async_all(domain)
+    except Exception:  # noqa: BLE001
+        states = []
+    out = []
+    for state in states:
+        attrs = state.attributes or {}
+        if predicate is not None and not predicate(attrs):
+            continue
+        out.append({
+            "entity_id": state.entity_id,
+            "name": str(attrs.get("friendly_name")
+                        or state.entity_id),
+        })
+    return sorted(out, key=lambda item: item["name"].lower())
 
 
 def _home_status(hass, user) -> dict:
-    """Entità Casa correnti; candidati solo per l'amministratore."""
+    """Entità Casa/Auto correnti; candidati solo per l'admin."""
     manager = hass.data.get(DOMAIN)
     options = clean_options(getattr(manager, "home_options", {}))
     out = {
         "is_admin": bool(getattr(user, "is_admin", False)),
         OPT_ALARM_ENTITY: options.get(OPT_ALARM_ENTITY),
         OPT_GARAGE_COVER_ENTITY: options.get(OPT_GARAGE_COVER_ENTITY),
+        OPT_POWER_ENTITY: options.get(OPT_POWER_ENTITY),
+        OPT_GATE_LOCK_ENTITY: options.get(OPT_GATE_LOCK_ENTITY),
+        OPT_TEMPERATURE_ENTITIES: options.get(
+            OPT_TEMPERATURE_ENTITIES, []),
     }
     if out["is_admin"]:
-        for key, domain in (("alarm_candidates", "alarm_control_panel"),
-                            ("garage_candidates", "cover")):
-            try:
-                states = hass.states.async_all(domain)
-            except Exception:  # noqa: BLE001
-                states = []
-            out[key] = sorted(
-                ({"entity_id": st.entity_id,
-                  "name": str((st.attributes or {}).get(
-                      "friendly_name") or st.entity_id)}
-                 for st in states),
-                key=lambda item: item["name"].lower())
+        out["alarm_candidates"] = _candidates(
+            hass, "alarm_control_panel")
+        out["garage_candidates"] = _candidates(hass, "cover")
+        out["gate_candidates"] = _candidates(hass, "lock")
+        out["power_candidates"] = _candidates(
+            hass, "sensor",
+            lambda attrs: attrs.get("device_class") == "power")
+        out["temperature_candidates"] = sorted(
+            _candidates(hass, "climate")
+            + _candidates(
+                hass, "sensor",
+                lambda attrs: attrs.get("device_class")
+                == "temperature"),
+            key=lambda item: item["name"].lower())
     return out
 
 
 def _set_home_entities(hass, payload) -> dict:
-    """Salva entità Casa nelle opzioni entry (admin, validato)."""
+    """Salva entità Casa/Auto nelle opzioni entry (admin)."""
     entries = hass.config_entries.async_entries(DOMAIN)
     if not entries:
         raise ConfirmError("Habix Confirm non è configurata")
     entry = entries[0]
     options = dict(entry.options)
-    for key, domain in ((OPT_ALARM_ENTITY, "alarm_control_panel"),
-                        (OPT_GARAGE_COVER_ENTITY, "cover")):
+    for key in _HOME_SINGLE_KEYS:
+        domains = HOME_OPTION_DOMAINS[key]
         value = payload.get(key)
         if value is None or (isinstance(value, str)
                              and not value.strip()):
             options.pop(key, None)
-        elif isinstance(value, str) and value.startswith(domain + "."):
+        elif isinstance(value, str) and value.strip().split(
+                ".", 1)[0] in domains:
             options[key] = value.strip()
         else:
             raise ConfirmError(f"Entità non valida per {key}")
+    temps = payload.get(OPT_TEMPERATURE_ENTITIES)
+    if temps is None or temps == []:
+        options.pop(OPT_TEMPERATURE_ENTITIES, None)
+    elif isinstance(temps, list) and all(
+            isinstance(value, str) and value.strip().split(
+                ".", 1)[0]
+            in HOME_OPTION_DOMAINS[OPT_TEMPERATURE_ENTITIES]
+            for value in temps):
+        cleaned = clean_options(
+            {OPT_TEMPERATURE_ENTITIES: temps})
+        if cleaned.get(OPT_TEMPERATURE_ENTITIES):
+            options[OPT_TEMPERATURE_ENTITIES] = cleaned[
+                OPT_TEMPERATURE_ENTITIES]
+        else:
+            options.pop(OPT_TEMPERATURE_ENTITIES, None)
+    else:
+        raise ConfirmError(
+            f"Entità non valide per {OPT_TEMPERATURE_ENTITIES}")
     hass.config_entries.async_update_entry(entry, options=options)
     manager = hass.data.get(DOMAIN)
     if manager is not None:
@@ -183,5 +231,11 @@ def async_register_websocket(hass: HomeAssistant) -> None:
                 vol.Optional("name"): str,
                 vol.Optional("challenge_id"): str,
                 vol.Optional(OPT_ALARM_ENTITY): vol.Any(str, None),
-                vol.Optional(OPT_GARAGE_COVER_ENTITY): vol.Any(str, None),
+                vol.Optional(OPT_GARAGE_COVER_ENTITY):
+                    vol.Any(str, None),
+                vol.Optional(OPT_POWER_ENTITY): vol.Any(str, None),
+                vol.Optional(OPT_GATE_LOCK_ENTITY):
+                    vol.Any(str, None),
+                vol.Optional(OPT_TEMPERATURE_ENTITIES):
+                    vol.Any([str], None),
             }))

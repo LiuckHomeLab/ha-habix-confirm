@@ -26,9 +26,12 @@
                     "firebase_project_id": "Firebase: Project ID (vuoto = dal service account)",
                     "firebase_service_account_json": "Firebase: contenuto JSON service account (alternativa al percorso)",
                     "firebase_service_account_path": "Firebase: percorso file JSON service account (consigliato)",
-                    "garage_cover_entity": "Basculante / garage (widget Casa)"
+                    "garage_cover_entity": "Basculante / garage (widget Casa)",
+                    "gate_lock_entity": "Cancelletto (Android Auto, serratura)",
+                    "power_entity": "Consumo istantaneo (Android Auto, sensore potenza)",
+                    "temperature_entities": "Temperature (Android Auto, climate/sensori, opzionale)"
                 },
-                "description": "Conferma identit\u00e0 dal telefono (impronta o PIN del telefono), per allarme, Key Vault e automazioni.\n\nWidget \u00abCasa\u00bb: entit\u00e0 mostrate nell'app Habix Home. Opzionali.\n\nCitofono (opzionale): se attivi, la suonata dell'entit\u00e0 evento scelta manda una chiamata push ai telefoni abbinati degli utenti autorizzati (vuoto = tutti gli utenti con telefono abbinato), con snapshot, video WebRTC se la camera lo supporta in Home Assistant e apertura serratura. Per le push serve un progetto Firebase: indica il percorso del file JSON service account nella cartella di configurazione (consigliato) oppure incolla il contenuto JSON. La credenziale resta solo in Home Assistant e non viene mai mostrata di nuovo.\n\nEsito esterno: se l\u2019entit\u00e0 esito (o il sensore ultimo evento sullo stesso dispositivo) segnala risposta dal posto interno o da un altro dispositivo, lo squillo sul telefono si chiude senza notifica di chiamata persa.",
+                "description": "Conferma identit\u00e0 dal telefono (impronta o PIN del telefono), per allarme, Key Vault e automazioni.\n\nWidget \u00abCasa\u00bb e Android Auto: entit\u00e0 mostrate nell'app Habix Home. Opzionali: senza scelta l'elemento non viene mostrato. Le luci accese in auto sono contate da sole.\n\nCitofono (opzionale): se attivi, la suonata dell'entit\u00e0 evento scelta manda una chiamata push ai telefoni abbinati degli utenti autorizzati (vuoto = tutti gli utenti con telefono abbinato), con snapshot, video WebRTC se la camera lo supporta in Home Assistant e apertura serratura. Per le push serve un progetto Firebase: indica il percorso del file JSON service account nella cartella di configurazione (consigliato) oppure incolla il contenuto JSON. La credenziale resta solo in Home Assistant e non viene mai mostrata di nuovo.\n\nEsito esterno: se l\u2019entit\u00e0 esito (o il sensore ultimo evento sullo stesso dispositivo) segnala risposta dal posto interno o da un altro dispositivo, lo squillo sul telefono si chiude senza notifica di chiamata persa.",
                 "title": "Habix Confirm"
             }
         }
@@ -58,9 +61,12 @@
                     "firebase_service_account_json": "Firebase: nuovo contenuto JSON service account (vuoto = conserva)",
                     "firebase_service_account_json_clear": "Firebase: rimuovi contenuto JSON salvato",
                     "firebase_service_account_path": "Firebase: percorso file JSON service account (consigliato)",
-                    "garage_cover_entity": "Basculante / garage (widget Casa)"
+                    "garage_cover_entity": "Basculante / garage (widget Casa)",
+                    "gate_lock_entity": "Cancelletto (Android Auto, serratura)",
+                    "power_entity": "Consumo istantaneo (Android Auto, sensore potenza)",
+                    "temperature_entities": "Temperature (Android Auto, climate/sensori, opzionale)"
                 },
-                "description": "Widget \u00abCasa\u00bb: entit\u00e0 mostrate nell'app Habix Home, cambiabili anche dal pannello Habix Confirm (solo amministratore). Campo vuoto = non configurato.\n\nCitofono: suonata, camera, snapshot e serratura generiche; utenti autorizzati vuoto = tutti gli utenti con telefono abbinato. Firebase: percorso file JSON service account (consigliato) oppure contenuto JSON. Il contenuto JSON \u00e8 write-only: vuoto conserva quello salvato, usa la casella dedicata per rimuoverlo. La credenziale resta solo in Home Assistant e non viene mai mostrata di nuovo.\n\nEsito esterno: se l\u2019entit\u00e0 esito (o il sensore ultimo evento sullo stesso dispositivo) segnala risposta dal posto interno o da un altro dispositivo, lo squillo sul telefono si chiude senza notifica di chiamata persa.",
+                "description": "Widget \u00abCasa\u00bb e Android Auto: entit\u00e0 mostrate nell'app Habix Home, cambiabili anche dal pannello Habix Confirm (solo amministratore). Campo vuoto = non configurato e non mostrato. Le luci accese in auto sono contate da sole.\n\nCitofono: suonata, camera, snapshot e serratura generiche; utenti autorizzati vuoto = tutti gli utenti con telefono abbinato. Firebase: percorso file JSON service account (consigliato) oppure contenuto JSON. Il contenuto JSON \u00e8 write-only: vuoto conserva quello salvato, usa la casella dedicata per rimuoverlo. La credenziale resta solo in Home Assistant e non viene mai mostrata di nuovo.\n\nEsito esterno: se l\u2019entit\u00e0 esito (o il sensore ultimo evento sullo stesso dispositivo) segnala risposta dal posto interno o da un altro dispositivo, lo squillo sul telefono si chiude senza notifica di chiamata persa.",
                 "title": "Widget Casa e Citofono"
             }
         }

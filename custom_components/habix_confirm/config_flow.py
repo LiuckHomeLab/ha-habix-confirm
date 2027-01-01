@@ -1,8 +1,8 @@
 """Config flow Habix Confirm.
 
 Oltre all'abbinamento telefoni:
-- opzioni generiche «Casa» per i widget dell'app (allarme,
-  basculante);
+- opzioni generiche «Casa» per widget e Android Auto dell'app
+  (allarme, basculante, consumo, cancelletto, temperature);
 - opzioni generiche «Citofono» (modulo doorbell): entità suonata/
   camera/snapshot/serratura, servizio rifiuto opzionale, utenti
   autorizzati e credenziale Firebase per le push FCM.
@@ -42,19 +42,21 @@ from .doorbell import (
     DoorbellError, clean_doorbell_options,
 )
 from .phone_home import (
-    OPT_ALARM_ENTITY, OPT_GARAGE_COVER_ENTITY, clean_options,
+    OPT_ALARM_ENTITY, OPT_GARAGE_COVER_ENTITY, OPT_GATE_LOCK_ENTITY,
+    OPT_POWER_ENTITY, OPT_TEMPERATURE_ENTITIES, clean_options,
 )
 
 _SERVICE_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 _PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{4,62}$")
 
 
-def _entity_field(current: dict[str, Any], key: str, domains: Any):
+def _entity_field(current: dict[str, Any], key: str, domains: Any,
+                  **config: Any):
     return (
         vol.Optional(
             key, description={"suggested_value": current.get(key)}),
         selector.EntitySelector(
-            selector.EntitySelectorConfig(domain=domains)),
+            selector.EntitySelectorConfig(domain=domains, **config)),
     )
 
 
@@ -73,9 +75,19 @@ def _schema(
     """Form unico Casa + Citofono; valori correnti come suggeriti."""
     fields: dict[Any, Any] = {}
     for key, domain in ((OPT_ALARM_ENTITY, "alarm_control_panel"),
-                        (OPT_GARAGE_COVER_ENTITY, "cover")):
+                        (OPT_GARAGE_COVER_ENTITY, "cover"),
+                        (OPT_GATE_LOCK_ENTITY, "lock")):
         marker, sel = _entity_field(current, key, domain)
         fields[marker] = sel
+    # Consumo per Android Auto: solo sensori potenza (W/kW).
+    marker, sel = _entity_field(
+        current, OPT_POWER_ENTITY, "sensor", device_class="power")
+    fields[marker] = sel
+    # Temperature per Android Auto: lista opzionale climate/sensor.
+    marker, sel = _entity_field(
+        current, OPT_TEMPERATURE_ENTITIES, ["climate", "sensor"],
+        multiple=True)
+    fields[marker] = sel
     fields[vol.Optional(
         OPT_DOORBELL_ENABLED,
         description={"suggested_value": bool(
@@ -232,7 +244,10 @@ class HabixConfirmOptionsFlow(OptionsFlow):
                     if key not in cleaned
                     and not key.startswith(("doorbell_", "firebase_"))
                     and key not in (OPT_ALARM_ENTITY,
-                                    OPT_GARAGE_COVER_ENTITY)}
+                                    OPT_GARAGE_COVER_ENTITY,
+                                    OPT_POWER_ENTITY,
+                                    OPT_GATE_LOCK_ENTITY,
+                                    OPT_TEMPERATURE_ENTITIES)}
                 merged.update(cleaned)
                 return self.async_create_entry(title="", data=merged)
         current = dict(self._entry.options)

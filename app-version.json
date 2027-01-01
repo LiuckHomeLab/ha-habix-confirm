@@ -1,7 +1,7 @@
 {
-  "apk_url": "https://raw.githubusercontent.com/LiuckHomeLab/ha-habix-confirm/main/habix-confirm-0.5.12.apk",
-  "notes": "Citofono: se qualcun altro risponde, ti resta una notifica discreta senza suono ne' vibrazione, con nome di chi ha risposto oppure semplicemente risposto da casa, ora e snapshot. Richiede Habix Confirm 0.2.8 in Home Assistant. Installabile sopra la versione attuale senza perdere abbinamento e widget: non disinstallare.",
-  "sha256": "7302449f42dacd2c320b3daae95f89421fc4e097edb28d918ebc70c23f67105a",
-  "version_code": 33,
-  "version_name": "0.5.12"
+  "apk_url": "https://raw.githubusercontent.com/LiuckHomeLab/ha-habix-confirm/main/habix-confirm-0.5.13.apk",
+  "notes": "Android Auto: shortcut e stato casa a colpo d'occhio dentro Habix Home. Elementi senza sorgente non compaiono. Richiede Habix Confirm 0.2.9. Installabile sopra la versione attuale: non disinstallare.",
+  "sha256": "28e82fcfe3ea71df18ba4d0aba1fe7b797c2fd99ebe187a4c1ab8cac9fd96759",
+  "version_code": 34,
+  "version_name": "0.5.13"
 }

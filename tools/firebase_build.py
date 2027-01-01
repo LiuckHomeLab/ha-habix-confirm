@@ -241,6 +241,21 @@ class Pom:
         return value
 
 
+def clean_version(version: str) -> str:
+    """Range Maven a versione singola ([1.4.0]) -> 1.4.0.
+
+    app-projected dichiara app con range [versione]: senza
+    normalizzazione il POM cercato sarebbe app-[1.4.0].pom.
+    Range veri ([1.0,2.0)) non sono supportati: si prende il
+    limite basso dichiarato, scelta deterministica documentata.
+    """
+    text = version.strip()
+    if text[:1] in "[(" and text[-1:] in "])":
+        inner = text[1:-1].split(",")[0].strip()
+        return inner or text
+    return text
+
+
 def version_key(version: str) -> tuple:
     parts = re.split(r"[.\-]", version)
     key = []
@@ -250,13 +265,24 @@ def version_key(version: str) -> tuple:
     return tuple(key)
 
 
-def resolve_dependencies(fetcher: Fetcher, group: str, artifact: str,
-                         version: str) -> dict[tuple[str, str], dict]:
-    """BFS sui POM: scope compile/runtime, niente optional/test."""
+def resolve_dependencies(
+        fetcher: Fetcher, group: str, artifact: str,
+        version: str,
+        extra_roots: tuple[tuple[str, str, str], ...] = (),
+) -> dict[tuple[str, str], dict]:
+    """BFS sui POM: scope compile/runtime, niente optional/test.
+
+    ``extra_roots`` aggiunge radici allo stesso grafo (Android
+    Auto + Firebase in un'unica risoluzione: la versione piu' alta
+    vince una volta sola, niente classi duplicate in d8).
+    """
     resolved: dict[tuple[str, str], dict] = {}
-    queue = [(group, artifact, version, "aar")]
+    queue = [(group, artifact, version, "aar")] + [
+        (root_group, root_artifact, root_version, "aar")
+        for root_group, root_artifact, root_version in extra_roots]
     while queue:
         dep_group, dep_artifact, dep_version, dep_type = queue.pop(0)
+        dep_version = clean_version(dep_version)
         key = (dep_group, dep_artifact)
         if key in EXCLUDED:
             continue
@@ -497,43 +523,32 @@ def clean_node(node, app_id: str):
     return node
 
 
-# ----------------------------------------------------------------- main
+# ------------------------------------------------------- build inputs
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--google-services", required=True)
-    parser.add_argument("--main-manifest", required=True)
-    parser.add_argument("--fragment", required=True)
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--cache", required=True)
-    parser.add_argument("--app-id", default="it.habix.confirm")
-    parser.add_argument("--messaging-version",
-                        default=DEFAULT_MESSAGING_VERSION)
-    args = parser.parse_args()
+def build_inputs(*, out: Path, cache: Path, main_manifest: Path,
+                 fragment: Path | None, app_id: str,
+                 resolved: dict[tuple[str, str], dict],
+                 extra_res_dirs: list[Path] | None = None,
+                 inputs_prefix: str = "FCM") -> Path:
+    """Estrae AAR/JAR risolti, unisce manifest, scrive inputs.sh.
 
-    out = Path(args.out)
+    Condiviso da firebase_build (solo FCM) e car_build (Android
+    Auto, con Firebase nello stesso grafo se presente).
+    """
     if out.exists():
         shutil.rmtree(out)
     (out / "jars").mkdir(parents=True)
     (out / "res").mkdir(parents=True)
 
-    resources = google_services_resources(
-        Path(args.google_services), args.app_id)
-    google_res = out / "res-google"
-    write_values_xml(google_res / "values" / "google_services.xml",
-                     resources)
-    log(f"google-services.json ok per {args.app_id} "
-        f"(progetto {resources['project_id']})")
-
-    fetcher = Fetcher(Path(args.cache))
-    resolved = resolve_dependencies(
-        fetcher, "com.google.firebase", "firebase-messaging",
-        args.messaging_version)
-    log(f"firebase-messaging {args.messaging_version}: "
-        f"{len(resolved)} artefatti risolti")
-
+    fetcher = Fetcher(cache)
     jars: list[Path] = []
-    res_dirs: list[Path] = [google_res]
+    # Risorse extra (google-services) copiate dentro out: inputs.sh
+    # deve puntare a percorsi che restano dopo la build.
+    res_dirs: list[Path] = []
+    for index, extra in enumerate(extra_res_dirs or []):
+        copied = out / "res" / f"extra-{index}"
+        shutil.copytree(extra, copied)
+        res_dirs.append(copied)
     packages: list[str] = []
     aar_manifests: list[Path] = []
 
@@ -601,7 +616,7 @@ def main() -> int:
                 aar_manifests.append(manifest_path)
                 package = ET.parse(manifest_path).getroot() \
                     .get("package")
-                if package and package != args.app_id \
+                if package and package != app_id \
                         and package not in packages:
                     packages.append(package)
         aar_path.unlink()
@@ -610,21 +625,74 @@ def main() -> int:
             res_dirs.append(res_dir)
 
     merged = out / "merged" / "AndroidManifest.xml"
-    merge_manifest(Path(args.main_manifest), Path(args.fragment),
-                   aar_manifests, args.app_id, merged)
+    merge_manifest(main_manifest,
+                   fragment or Path("/nonexistent-fragment.xml"),
+                   aar_manifests, app_id, merged)
     log(f"manifest unito: {len(aar_manifests)} AAR, "
         f"{len(jars)} jar, {len(res_dirs)} cartelle res")
 
     inputs = out / "inputs.sh"
     inputs.write_text(
-        "FCM_MANIFEST=" + shlex.quote(str(merged.resolve())) + "\n"
-        + "FCM_RES_DIRS=" + shlex.quote(
+        f"{inputs_prefix}_MANIFEST="
+        + shlex.quote(str(merged.resolve())) + "\n"
+        + f"{inputs_prefix}_RES_DIRS=" + shlex.quote(
             ":".join(str(p.resolve()) for p in res_dirs)) + "\n"
-        + "FCM_JARS=" + shlex.quote(
+        + f"{inputs_prefix}_JARS=" + shlex.quote(
             ":".join(str(p.resolve()) for p in jars)) + "\n"
-        + "FCM_PACKAGES=" + shlex.quote(":".join(packages)) + "\n",
+        + f"{inputs_prefix}_PACKAGES=" + shlex.quote(
+            ":".join(packages)) + "\n",
         encoding="utf-8")
     log(f"input build scritti in {inputs}")
+    return inputs
+
+
+# ----------------------------------------------------------------- main
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--google-services", required=True)
+    parser.add_argument("--main-manifest", required=True)
+    parser.add_argument("--fragment", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--cache", required=True)
+    parser.add_argument("--app-id", default="it.habix.confirm")
+    parser.add_argument("--messaging-version",
+                        default=DEFAULT_MESSAGING_VERSION)
+    args = parser.parse_args()
+
+    out = Path(args.out)
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    resources = google_services_resources(
+        Path(args.google_services), args.app_id)
+    google_res = out / "res-google"
+    write_values_xml(google_res / "values" / "google_services.xml",
+                     resources)
+    log(f"google-services.json ok per {args.app_id} "
+        f"(progetto {resources['project_id']})")
+
+    fetcher = Fetcher(Path(args.cache))
+    resolved = resolve_dependencies(
+        fetcher, "com.google.firebase", "firebase-messaging",
+        args.messaging_version)
+    log(f"firebase-messaging {args.messaging_version}: "
+        f"{len(resolved)} artefatti risolti")
+    # build_inputs ricrea out: la cartella res-google va preservata
+    # fuori da out e ripassata come extra.
+    preserved = out.parent / (out.name + "-res-google")
+    if preserved.exists():
+        shutil.rmtree(preserved)
+    shutil.move(str(google_res), str(preserved))
+    try:
+        build_inputs(
+            out=out, cache=Path(args.cache),
+            main_manifest=Path(args.main_manifest),
+            fragment=Path(args.fragment), app_id=args.app_id,
+            resolved=resolved, extra_res_dirs=[preserved],
+            inputs_prefix="FCM")
+    finally:
+        shutil.rmtree(preserved, ignore_errors=True)
     return 0
 
 
