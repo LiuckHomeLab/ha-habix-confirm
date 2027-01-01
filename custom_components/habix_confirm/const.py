@@ -1,7 +1,7 @@
 """Costanti Habix Confirm."""
 
 DOMAIN = "habix_confirm"
-VERSION = "0.2.10"
+VERSION = "0.2.11"
 EVENT_CONFIRMED = "habix_confirm_confirmed"
 EVENT_DENIED = "habix_confirm_denied"
 # Citofono (modulo doorbell): suonata e chiusura sessione chiamata.
